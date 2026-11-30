@@ -32,8 +32,8 @@ vSphere", `cluster.example.yaml` (`migration:`), `CLAUDE.md` gotchas (MTV, realm
 | `vsphere` | MTV user logs in and sees the datacenter; datastore mounted by the clone hosts |
 | `mtv` | Provider Ready (SSHNotReady may still list non-clone hosts: harmless), StorageMap/NetworkMap Ready, forced-command check answers `SSH_OK`, each Plan Ready |
 
-Start a migration only when the user asks: console (Migration > Plans) or a `Migration` CR (`spec.plan`: plan's name,
-namespace, uid). Watch Plan `status.migration.vms[].pipeline`, PVCs in the target namespace (`prime-…` FADA volume of
+Start a migration only when the user asks: skill `ocp-upi-migration-demo` (`--tags run -e plan_name=<plan>`, reset
+with `-e reset=true -e confirm=<plan>`) or the console (Migration > Plans). Watch Plan `status.migration.vms[].pipeline`, PVCs in the target namespace (`prime-…` FADA volume of
 the populator, then `pxd-…` from the hook), the hook pod in `openshift-mtv`.
 
 ## Triage

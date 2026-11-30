@@ -124,6 +124,12 @@ DEFAULTS = {
             "operator_csv": "portworx-operator.v26.4.0",
             "image": "portworx/px-pure-csi-driver:26.3.0",       # csi mode
             "san_type": "NVMEOF-TCP",
+            # iSCSI only, both opt-in. bind_interfaces: PX-CSI uses only the NICs of the storage networks
+            # (PURE_ISCSI_ALLOWED_IFACES). Their names are not configured: once the cluster runs, the storage_ifaces
+            # role reads them from the nodes, and the node MachineConfig declares the open-iscsi interface record each
+            # one needs. subnet_aware_login: ENABLE_SUBNET_AWARE_ISCSI_LOGIN, initiator and target interfaces matched
+            # by subnet (PX-CSI >= 26.1).
+            "iscsi": {"bind_interfaces": False, "subnet_aware_login": False},
             "namespace": "portworx",
             "storageclass": {"name": "px-fa", "default": False},  # the FADA StorageClass (both modes)
             "enterprise": {
@@ -486,7 +492,8 @@ def _storage(c, nodes, net):
         except ValueError as exc:
             _die(f"storage network {sn['name']}: {exc}")
         sn.setdefault("mtu", 1500)
-        host = sn.get("host", "same")
+        # A host_offset without `host` means offset mode (it used to be ignored: `same` was the default).
+        host = sn.get("host", "offset" if "host_offset" in sn else "same")
         if host != "same" and "host_offset" not in sn:
             _die(f"storage network {sn['name']}: host must be 'same' or set host_offset")
         # Storage IPs go on the nodes that run workloads: workers, or the masters of a compact cluster.
@@ -538,9 +545,18 @@ def _storage(c, nodes, net):
                         r"^[A-Za-z0-9]([-A-Za-z0-9]*[A-Za-z0-9])?$", str(fa[key])):
             _die(f"storage.flasharray.{key} '{fa[key]}' must be letters, digits and '-'")
     px = st["portworx"]
+    iscsi = px["iscsi"]
+    if "allowed_ifaces" in iscsi:
+        _die("storage.portworx.iscsi.allowed_ifaces is gone: the NIC names are read from the nodes, "
+             "set storage.portworx.iscsi.bind_interfaces: true instead")
+    for key in ("bind_interfaces", "subnet_aware_login"):
+        if not isinstance(iscsi[key], bool):
+            _die(f"storage.portworx.iscsi.{key} must be true or false")
     if px["enabled"]:
         if not fa["endpoint"]:
             _die("storage.portworx.enabled needs storage.flasharray.endpoint")
+        if (iscsi["bind_interfaces"] or iscsi["subnet_aware_login"]) and px["san_type"] != "ISCSI":
+            _die("storage.portworx.iscsi options need storage.portworx.san_type ISCSI")
         if px["san_type"] not in ("NVMEOF-TCP", "ISCSI", "FC", "NVMEOF-RDMA"):
             _die("storage.portworx.san_type must be NVMEOF-TCP, ISCSI, FC or NVMEOF-RDMA")
         if px["san_type"] in ("NVMEOF-TCP", "ISCSI") and not st["networks"]:
@@ -563,10 +579,15 @@ def _storage(c, nodes, net):
     nvme_enterprise = px["enabled"] and px["mode"] == "enterprise" and st["transport"].startswith("nvme")
     st["kernel_args"] = ["nvme_core.multipath=N"] if nvme_enterprise else []
     # Portworx env. iSCSI: log in only to the array's portals on the storage networks (an array can have iSCSI
-    # interfaces on subnets the nodes don't reach, and a failed login fails the attach).
+    # interfaces on subnets the nodes don't reach, and a failed login fails the attach). With bind_interfaces the
+    # portworx role puts PURE_ISCSI_ALLOWED_IFACES second, once it has read the NIC names from the nodes.
     px["env"] = [{"name": "PURE_FLASHARRAY_SAN_TYPE", "value": px["san_type"]}]
-    if st["transport"] == "iscsi" and st["networks"]:
-        px["env"].append({"name": "PURE_ISCSI_ALLOWED_CIDRS", "value": ",".join(sn["cidr"] for sn in st["networks"])})
+    if st["transport"] == "iscsi":
+        if iscsi["subnet_aware_login"]:
+            px["env"].append({"name": "ENABLE_SUBNET_AWARE_ISCSI_LOGIN", "value": "true"})
+        if st["networks"]:
+            px["env"].append({"name": "PURE_ISCSI_ALLOWED_CIDRS",
+                              "value": ",".join(sn["cidr"] for sn in st["networks"])})
 
 
 def _image_version(image):
@@ -656,6 +677,14 @@ def _migration(c):
             _die(f"migration plan {p['name']}: type must be cold or warm")
         if co["enabled"] and p["type"] != "cold":
             _die(f"migration plan {p['name']}: copy offload migrates cold only")
+        # Per plan: move the disks onto Portworx volumes (the hook) or keep them on their FADA volumes.
+        hook_available = bool(co["enabled"] and co["portworx_hook"])
+        p.setdefault("portworx_hook", hook_available)
+        if not isinstance(p["portworx_hook"], bool):
+            _die(f"migration plan {p['name']}: portworx_hook must be true or false")
+        if p["portworx_hook"] and not hook_available:
+            _die(f"migration plan {p['name']}: portworx_hook needs copy offload, Portworx Enterprise mode and "
+                 "migration.copy_offload.portworx_hook")
     # NetworkMap pairs: destination "pod" or "<namespace>/<NetworkAttachmentDefinition>" (multus).
     m["network_map_spec"] = []
     for i, nm in enumerate(m["network_map"]):

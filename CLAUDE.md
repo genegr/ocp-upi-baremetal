@@ -81,7 +81,8 @@ ansible.cfg, inventory/  localhost; infra host added at run time (cluster_model)
 playbooks/               deploy (tags = phases), infra, users, rolling_update, storage (tags = phases; teardown only with
                          --tags teardown), addons, migration (tags array, vsphere, mtv), backup, status, destroy, tools/oc
 roles/                   one per phase; vms reused by bootstrap, install_complete, rolling_update, destroy;
-                         olm_operator installs one pinned OLM operator (Manual approval)
+                         olm_operator installs one pinned OLM operator (Manual approval); storage_ifaces reads the
+                         storage NICs' names from the running nodes (for storage_node, portworx)
 plugins/filter|modules   filters cluster_model, htpasswd, k8s; modules ocp_csr_approve, purefa_realm_admin,
                          purefa_resource_access, purefa_volume_info (why: Hard rules)
 platforms/<name>/        OpenTofu module + tasks/{credentials,preflight,post_apply,vm_state,console}.yml
@@ -129,6 +130,15 @@ clusters/                <name>.yaml, <name>.htpasswd.yml, vault.yml (gitignored
   every restart is storage-less ("Storage less node detected" on kvdb). Use iSCSI (`PURE_ISCSI_ALLOWED_CIDRS`, derived
   from `storage.networks`, keeps PX off unreachable portals) or an array whose FC ports serve SCSI only. Before a
   retry, uninstall the StorageCluster (UninstallAndDelete) and remove the NVMe hosts PX left in the realm.
+- **`PURE_ISCSI_ALLOWED_IFACES` takes the host's NIC names**: on RHCOS/vSphere `ens33` (machine network), `ens34`,
+  `ens35`, never `eth3,eth4` from other platforms' specs (nothing matches, login fails). Not configured:
+  `storage.portworx.iscsi.bind_interfaces` makes the `storage_ifaces` role read each storage network's NIC (by MAC)
+  from the running nodes' NodeNetworkState. `ENABLE_SUBNET_AWARE_ISCSI_LOGIN` needs PX-CSI >= 26.1. A `host_offset`
+  without `host:` selects offset mode (before the fix: silently ignored for `host: same`). **Every allowed NIC must
+  also be an open-iscsi interface record** (`/var/lib/iscsi/ifaces/`, `iface.net_ifacename` = the NIC): RHCOS has
+  only `default` and `iser`, so the PX-CSI node plugin exits "no ifaces of '' match allowed ifaces 'ens34,ens35'" and
+  every node crash-loops (StorageCluster Degraded, phase times out). The `node` phase declares the records as files in
+  the iSCSI MachineConfig and checks them; never create them by hand with `iscsiadm`.
 - **PX-CSI integration in PX Enterprise is one-way** (`portworx.io/pure-csi-integration`): once on, can't be disabled.
   Needs PX Enterprise ≥ 3.7.0; serves the FADA volumes. License activated via `pxctl` in a Portworx pod (`k8s_exec`),
   only while the SKU reads Trial.
@@ -165,7 +175,11 @@ clusters/                <name>.yaml, <name>.htpasswd.yml, vault.yml (gitignored
 - **MTV with the Portworx hook**: the hook adds the target namespace's ServiceAccount to the `fa-pxd-converter`
   ClusterRoleBinding and SCC at run time; reapplying with a fixed subject list removes it (create the binding only when
   missing, never set the SCC's `users`). On the pod network set `preserveStaticIPs: false` and give the guest a netplan
-  matching the NIC driver (static on `vmxnet3`, DHCP on `virtio_net`).
+  matching the NIC driver (static on `vmxnet3`, DHCP on `virtio_net`). The hook finds a datastore's offload secret in
+  the StorageMap **by ID**: a name-only `source` fails ("no offload secret found for datastore"), so the role writes
+  `{id, name}`. A Plan migrates a VM once (then `VMAlreadyExists`/`MacConflicts`); a re-run needs the migrated VM gone,
+  and MTV's finished conversion pod (labels `migration`, `vmID`) keeps the disk PVC alive via `pvc-protection` until
+  it's deleted too (`--tags run -e reset=true` does both).
 - **`oc` short names collide with ACM**: `subscription` resolves to ACM's `apps.open-cluster-management.io`
   Subscription; use `subscriptions.operators.coreos.com` for OLM.
 - **Portworx Backup 3.x needs the `pxc-credentials` Secret (six keys) before `helm install`** (pre-install hook fails
@@ -181,6 +195,6 @@ clusters/                <name>.yaml, <name>.htpasswd.yml, vault.yml (gitignored
 
 ## Skills
 `.claude/skills/`: `ocp-upi-full` (end-to-end runbook, the entry point), `ocp-upi-deploy`, `ocp-upi-infra`,
-`ocp-upi-status`, `ocp-upi-storage`, `ocp-upi-migration`, `ocp-upi-teardown`. To also load the RHOSO skills and
+`ocp-upi-status`, `ocp-upi-storage`, `ocp-upi-migration`, `ocp-upi-migration-demo`, `ocp-upi-teardown`. To also load the RHOSO skills and
 CLAUDE.md: `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 claude --add-dir ../rhoso` (or `/add-dir ../rhoso`). A
 `permissions.additionalDirectories` setting grants file access only, loads no skills.

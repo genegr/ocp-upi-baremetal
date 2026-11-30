@@ -198,10 +198,19 @@ connections and keeps hosts that still carry other volumes.
 Configure the `storage` section (see `cluster.example.yaml`):
 - the data NICs: `roles.<role>.extra_networks`, on the nodes that run workloads (workers, or the masters of a compact
   cluster);
-- `storage.networks`: their static addresses. `host: same` reuses each node's host number from the machine network.
-  Check the addresses are free first;
+- `storage.networks`: their static addresses. `host: same` reuses each node's host number from the machine network;
+  `host_offset: N` gives node i the address N+i (the bootstrap counts as i=0), for VLANs where those numbers fall in a
+  DHCP pool or are used by other hosts. Check the addresses are free first (ARP probe from a node on that VLAN);
 - `storage.flasharray`: management endpoint, realm quota, names (defaults come from the cluster name);
-- `storage.portworx.enabled: true`.
+- `storage.portworx.enabled: true`. Over iSCSI (`san_type: ISCSI`) the StorageCluster always gets
+  `PURE_ISCSI_ALLOWED_CIDRS` from `storage.networks`. Two more settings are opt-in: `iscsi.bind_interfaces`
+  (`PURE_ISCSI_ALLOWED_IFACES`: PX-CSI uses only the NICs of the storage networks) and `iscsi.subnet_aware_login`
+  (`ENABLE_SUBNET_AWARE_ISCSI_LOGIN`, PX-CSI 26.1 or later). With `bind_interfaces` no NIC name is configured: once the
+  cluster runs, the `node` and `portworx` phases read from each node's NodeNetworkState which NIC carries each storage
+  network (found by MAC), and they fail if the nodes disagree. PX-CSI needs every one of those NICs as an open-iscsi
+  interface record (`iscsiadm -m iface`): the `node` phase declares them as files in the iSCSI MachineConfig
+  (`/var/lib/iscsi/ifaces/<nic>`), checks them on every node, and the `portworx` phase puts the same names in
+  `PURE_ISCSI_ALLOWED_IFACES`.
 
 Add `vault_flasharray_api_token` to `clusters/vault.yml`.
 
@@ -277,9 +286,12 @@ realm and pod. So the VMs to migrate go on a migration datastore whose volume li
 | `vsphere` | creates the MTV role (MTV's minimum privileges + copy offload), the SSO user `mtv-<cluster>@<sso_domain>` (random password in `.state/`), the permission on the datacenter, and the VMFS datastores |
 | `mtv` | provider (no VDDK; ESXi clone method SSH), FlashArray secret (realm user's token, `PURE_CLUSTER_PREFIX` = `<realm>::<pod>::px_<cluster UID[:8]>`), MTV's SSH key on the clone hosts (added through vCenter, restricted to Pure's `vmkfstools` wrapper, checked), storage map (FADA class, XCOPY, `dedicatedMigrationHosts`), network map, Portworx hook resources, plans |
 
-Plans are created and validated, not started: start one from the console (Migration > Plans) or with a `Migration`
-CR. Measured in the lab (30 GiB Ubuntu VM): about 1 min disk transfer, 4.5 min guest conversion, 3.5 min Portworx hook.
-Without the hook (`portworx_hook: false`) the VM stays on its FADA volumes: shorter, with array-native data services.
+Plans are created and validated, not started. Run one with `--tags run -e plan_name=<plan>` (it starts, watches and
+checks the migration and reports each step's time), and again for a demo with `-e reset=true -e confirm=<plan>`; the
+full walkthrough is [docs/migration-demo.md](docs/migration-demo.md). Measured in the lab (30 GiB Ubuntu VM): about 1 min disk transfer, 3 min guest conversion, 3 min Portworx hook (4.3 min in total without the hook, 6.9 min with it).
+Without the hook the VM stays on its FADA volumes: shorter, with array-native data services. Per plan with
+`plans[].portworx_hook: false`; `copy_offload.portworx_hook` is the default for every plan (and `false` there makes
+the hook unavailable).
 
 ## Optional: Portworx Backup
 

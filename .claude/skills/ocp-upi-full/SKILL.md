@@ -30,7 +30,7 @@ deployment is not that yes). "if" rows run only when the config enables them.
 | 5 | Storage (if `storage.portworx.enabled`) | `ocp-upi-storage`: `storage.yml --tags nics`, `network`, `node`, `flasharray`, `portworx`, `smoke` | ~1 h (`node` reboots each node) | FlashArray |
 | 6 | Operators (if `addons:`) | `addons.yml` (each pinned CSV, Manual approval) | 10-20 min | - |
 | 7 | Backup (if `backup:`) | `backup.yml`; CLAUDE.md "Portworx Backup" | 10 min | - |
-| 8 | Migration (if asked) | `ocp-upi-migration`: `migration.yml --tags array,vsphere,mtv` | 20 min | FlashArray, vCenter |
+| 8 | Migration (if asked) | `ocp-upi-migration`: `migration.yml --tags array,vsphere,mtv`; a demo run: `ocp-upi-migration-demo` (`--tags run -e plan_name=<plan>`) | 20 min (+5-15 per run) | FlashArray, vCenter; a reset deletes the migrated VM |
 
 Step 3 ignition is valid 24 h. Never resume a bootstrap from older ignition: the isos phase refuses it, then
 ignition, isos and vms rerun.

@@ -36,6 +36,14 @@ persistent storage".
   `99-<role>-pure-iscsi`; a switch removes the other in the same run (one rolling reboot), storage NICs must be on the
   new VLANs first (`nics`, `network`). iSCSI: `PURE_ISCSI_ALLOWED_CIDRS` from `storage.networks`, so Portworx ignores
   unreachable portals.
+- **iSCSI opt-ins**: `storage.portworx.iscsi.bind_interfaces` (`PURE_ISCSI_ALLOWED_IFACES`: only the storage networks'
+  NICs; no names in the config, never `eth3,eth4` from another platform: the `node` and `portworx` phases read each
+  storage network's NIC from the running nodes' NodeNetworkState, so the cluster must exist first; the `node` phase
+  declares an open-iscsi interface record per NIC as MachineConfig files in `/var/lib/iscsi/ifaces`, which PX-CSI
+  requires, else every node plugin exits "no ifaces of '' match allowed ifaces" and crash-loops; never create them by
+  hand with `iscsiadm`) and `iscsi.subnet_aware_login` (`ENABLE_SUBNET_AWARE_ISCSI_LOGIN`). Before choosing storage
+  addresses on an iSCSI VLAN, look for a DHCP service on it (a pool there is why `host_offset` exists) and for the
+  addresses other hosts use; probe with ARP.
 - **Mode** `storage.portworx.mode`: `csi` (PX-CSI only) or `enterprise` (Portworx Enterprise on FlashArray cloud
   drives in the realm pod + one-way PX-CSI integration for FADA volumes; needs `vault_px_activation_code`). Enterprise
   auto-builds a Kube Datastore per FlashArray (`pxctl kubedatastore list`); the operator adds

@@ -42,6 +42,24 @@
   no_log: true
   when: realm_token.stat.exists and (not ansible_check_mode or olm_csv_ready)
 
+# PURE_ISCSI_ALLOWED_IFACES (storage.portworx.iscsi.bind_interfaces) is the NIC of each storage network as the running
+# nodes report it (storage_ifaces), the same names the node MachineConfig declared open-iscsi interface records for.
+# A name typed into a config matches nothing when it is wrong (eth3,eth4 from another platform's spec), and every
+# iSCSI login then fails.
+- name: NICs of the storage networks, as the nodes report them
+  ansible.builtin.include_role:
+    name: storage_ifaces
+  when: px.iscsi.bind_interfaces
+
+# The variable goes second: SAN type, interfaces, subnet-aware login, CIDRs.
+- name: Portworx environment
+  ansible.builtin.set_fact:
+    px_env: >-
+      {{ px.env[:1]
+         + ([{'name': 'PURE_ISCSI_ALLOWED_IFACES', 'value': storage_iscsi_ifaces | join(',')}]
+            if px.iscsi.bind_interfaces and storage_iscsi_ifaces | default([]) else [])
+         + px.env[1:] }}
+
 - name: StorageCluster (PX-CSI)
   kubernetes.core.k8s:
     definition:
@@ -64,7 +82,7 @@
           prometheus:
             enabled: false
             exportMetrics: true
-        env: "{{ px.env }}"
+        env: "{{ px_env }}"
   when: px.mode == 'csi' and (not ansible_check_mode or olm_csv_ready)
 
 - name: StorageCluster (Portworx Enterprise + PX-CSI integration)
@@ -103,7 +121,7 @@
             exportMetrics: true
         deleteStrategy:
           type: UninstallAndDelete
-        env: "{{ px.env }}"
+        env: "{{ px_env }}"
   vars:
     ent: "{{ px.enterprise }}"
   when: px.mode == 'enterprise' and (not ansible_check_mode or olm_csv_ready)
