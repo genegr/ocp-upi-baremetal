@@ -1,0 +1,87 @@
+---
+# Read jumpboxes/<name>.yaml (validated by the OpenTofu module at plan time), the paths, the toolbox key, the vault.
+- name: The jump box is selected explicitly
+  ansible.builtin.assert:
+    that: jumpbox is defined and jumpbox | length > 0
+    fail_msg: "Pass -e jumpbox=<name> (jumpboxes/<name>.yaml)"
+    quiet: true
+
+- name: Paths
+  ansible.builtin.set_fact:
+    repo_root: "{{ inventory_dir | dirname }}"
+    jumpbox_config_file: "{{ inventory_dir | dirname }}/jumpboxes/{{ jumpbox }}.yaml"
+    state_root: "{{ inventory_dir | dirname }}/.state"
+    jdir: "{{ inventory_dir | dirname }}/.state/jumpboxes/{{ jumpbox }}"
+    ssh_key: "{{ inventory_dir | dirname }}/.state/ssh/id_ed25519"
+
+- name: Look for the jump box config
+  ansible.builtin.stat:
+    path: "{{ jumpbox_config_file }}"
+  register: jumpbox_config_stat
+
+- name: The jump box config exists
+  ansible.builtin.assert:
+    that: jumpbox_config_stat.stat.exists
+    fail_msg: "No jump box config at {{ jumpbox_config_file }} (copy jumpboxes/example.yaml)"
+    quiet: true
+
+- name: Read the jump box config
+  ansible.builtin.include_vars:
+    file: "{{ jumpbox_config_file }}"
+    name: raw_jumpbox_config
+
+# The same defaults as platforms/<platform>/jumpbox/main.tf (user, extra_ips, vm.name).
+- name: Jump box config with its defaults
+  ansible.builtin.set_fact:
+    jb: >-
+      {{ {'user': 'ocpadmin', 'extra_ips': []} | combine(raw_jumpbox_config)
+         | combine({'vm': {'name': raw_jumpbox_config.name} | combine(raw_jumpbox_config.vm | default({}))}) }}
+
+- name: The config file is named after its jump box
+  ansible.builtin.assert:
+    that: jb.name == jumpbox
+    fail_msg: "{{ jumpbox_config_file }} defines jump box '{{ jb.name }}', not '{{ jumpbox }}'"
+    quiet: true
+
+- name: Platform paths
+  ansible.builtin.set_fact:
+    platform_dir: "{{ repo_root }}/platforms/{{ jb.platform }}"
+    jumpbox_module: "{{ repo_root }}/platforms/{{ jb.platform }}/jumpbox"
+    # The same cache name as the bootstrap scripts: <release dir>-<file>.
+    jumpbox_ova: "{{ state_root }}/cache/{{ jb.image.url.split('/')[-2] }}-{{ jb.image.url | basename }}"
+
+- name: State directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  loop:
+    - "{{ jdir }}"
+    - "{{ state_root }}/cache"
+    - "{{ ssh_key | dirname }}"
+
+# The same key and comment as the tools role and the bootstrap scripts: the toolbox's identity everywhere.
+- name: Toolbox SSH key
+  community.crypto.openssh_keypair:
+    path: "{{ ssh_key }}"
+    type: ed25519
+    comment: ocp-pxe toolbox
+
+# Secrets: clusters/vault.yml (vault_vsphere_user / vault_vsphere_password), shared with the clusters.
+- name: Look for the vault
+  ansible.builtin.stat:
+    path: "{{ repo_root }}/clusters/vault.yml"
+  register: vault_file
+
+- name: Load the vault
+  ansible.builtin.include_vars:
+    file: "{{ repo_root }}/clusters/vault.yml"
+  when: vault_file.stat.exists
+  no_log: true
+
+# A jump box is ours when this state holds it: only then may its addresses already answer.
+- name: OpenTofu state
+  ansible.builtin.set_fact:
+    jumpbox_deployed: "{{ tofu_state.resources | default([]) | selectattr('mode', 'eq', 'managed') | list | length > 0 }}"
+  vars:
+    tofu_state: "{{ lookup('ansible.builtin.file', jdir ~ '/terraform.tfstate', errors='ignore') | default('{}', true) | from_json }}"

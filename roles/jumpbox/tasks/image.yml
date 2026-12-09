@@ -1,0 +1,10 @@
+---
+# The pinned OVA, checksum-verified, cached once per release in .state/cache/.
+- name: Download the OVA
+  ansible.builtin.get_url:
+    url: "{{ jb.image.url }}"
+    dest: "{{ jumpbox_ova }}"
+    checksum: "sha256:{{ jb.image.sha256 }}"
+    mode: "0644"
+    timeout: 120
+  check_mode: false

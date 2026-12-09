@@ -1,0 +1,47 @@
+---
+# On the jump box (play 2 of playbooks/jumpbox.yml): cloud-init finished, the pinned Docker packages are installed,
+# Docker runs, the user is in the docker group, every address is on the NIC. Read-only.
+- name: Cloud-init finished
+  ansible.builtin.wait_for:
+    path: /var/lib/cloud/instance/boot-finished
+    timeout: "{{ jumpbox_boot_timeout }}"
+
+- name: Facts after cloud-init (netplan applied)
+  ansible.builtin.setup:
+    gather_subset: [min, network]
+
+- name: Installed packages
+  ansible.builtin.package_facts:
+
+- name: Services
+  ansible.builtin.service_facts:
+
+- name: Docker group
+  ansible.builtin.getent:
+    database: group
+    key: docker
+
+- name: The jump box is as configured
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.hostname == jb.hostname
+      - missing_addresses | length == 0
+      - unpinned | length == 0
+      - docker_state == 'running'
+      - jb.user in ansible_facts.getent_group.docker[2].split(',')
+    fail_msg: >-
+      hostname {{ ansible_facts.hostname }} (want {{ jb.hostname }}); addresses not on the NIC: {{ missing_addresses }};
+      packages not at their pin: {{ unpinned }}; docker.service {{ docker_state }};
+      docker group members: {{ ansible_facts.getent_group.docker[2] }}
+    success_msg: "{{ jb.hostname }} ({{ jb.ip }}): cloud-init done, Docker {{ jb.docker.packages['docker-ce'] }} running"
+  vars:
+    missing_addresses: "{{ ([jb.ip] + jb.extra_ips) | difference(ansible_facts.all_ipv4_addresses) }}"
+    docker_state: "{{ ansible_facts.services['docker.service'].state | default('absent') }}"
+    unpinned: >-
+      {%- set out = [] -%}
+      {%- for pkg, ver in jb.docker.packages.items() -%}
+      {%- if ver not in (ansible_facts.packages[pkg] | default([]) | map(attribute='version') | list) -%}
+      {%- set _ = out.append(pkg ~ ' ' ~ (ansible_facts.packages[pkg] | default([{'version': 'missing'}]) | map(attribute='version') | join(','))) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ out }}

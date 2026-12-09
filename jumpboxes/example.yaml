@@ -1,0 +1,54 @@
+# Example jump box (RFC 5737 addresses, example.com). Copy to jumpboxes/<name>.yaml (gitignored) and fill in; the
+# file name must match `name`. Create it from a workstation (no toolbox exists yet):
+#   Windows:  powershell -ExecutionPolicy Bypass -File tools\jumpbox.ps1 -Name <name>
+#   Linux:    bash tools/jumpbox.sh <name>
+# Afterwards the jump box's own toolbox manages it: playbooks/jumpbox.yml -e jumpbox=<name>.
+# One Docker host VM per file, from a pinned Ubuntu cloud-image OVA with cloud-init (platforms/vsphere/jumpbox).
+# Docker Engine is the only software installed: every tool runs in the toolbox container. A jump box serves several
+# clusters. Secrets never go here: vCenter credentials are asked for (scripts) or come from clusters/vault.yml.
+name: jumpbox                     # names the VM (vm.name defaults to it) and .state/jumpboxes/<name>/
+hostname: jumpbox
+search_domain: example.com        # fqdn = <hostname>.<search_domain>
+user: ocpadmin                    # sudo + docker group, SSH keys only (no password)
+ssh_authorized_keys: []           # public keys only; the toolbox key .state/ssh/id_ed25519.pub is always added
+
+# Static addressing on the primary NIC, matched by MAC, so the guest's NIC name never matters and NICs added later
+# are never configured by cloud-init. vSphere manual MAC range: 00:50:56:00:00:00-00:50:56:3f:ff:ff.
+mac: "00:50:56:00:00:20"
+ip: 192.0.2.20
+prefix: 24
+# Extra addresses on the same NIC: the HAProxy VIPs (api_vip, ingress_vip) when this box is a cluster's infra host.
+extra_ips: [192.0.2.21, 192.0.2.22]
+gateway: 192.0.2.1
+dns_servers: [192.0.2.100]
+
+vm: {cpus: 4, memory_mb: 16384, disk_gb: 100}
+
+platform: vsphere
+vsphere:
+  server: vcenter.example.com
+  datacenter: Datacenter
+  cluster: Cluster
+  esxi_host: esxi1.example.com    # the host the OVA is deployed through (and first placed on)
+  datastore: datastore1
+  folder: infra                   # existing VM folder, relative to the datacenter's vm folder
+  network: VM Network             # the routed LAN: reaches vCenter, the machine networks, the internet
+  # resource_pool: ""             # default: the cluster's root resource pool
+  # insecure: true                # default true: vCenter certificate not verified
+  # thin_disks: true
+
+# Pinned image (releases at least two weeks old). The sha256 is the OVA's line in SHA256SUMS next to it.
+image:
+  url: https://cloud-images.ubuntu.com/releases/26.04/release-20261108/ubuntu-26.04-server-cloudimg-amd64.ova
+  sha256: 111fef0898510f6d0bcfc1020d80c9605f9cc59ff5130d72187a2f6b4da6caa4
+
+# Docker Engine from download.docker.com (Ubuntu 26.04 "resolute"), pinned and held.
+docker:
+  suite: resolute
+  gpg_fingerprint: 9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+  packages:
+    docker-ce: "5:29.10.1-1~ubuntu.26.04~resolute"
+    docker-ce-cli: "5:29.10.1-1~ubuntu.26.04~resolute"
+    containerd.io: "2.4.2-4~ubuntu.26.04~resolute"
+    docker-buildx-plugin: "0.39.1-1~ubuntu.26.04~resolute"
+    docker-compose-plugin: "5.8.0-1~ubuntu.26.04~resolute"

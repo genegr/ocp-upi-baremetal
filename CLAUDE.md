@@ -7,7 +7,9 @@ pinned toolbox container on a Docker jump box. Human docs: `README.md`.
 ## Hard rules
 - **Everything runs in the toolbox** (`docker compose run --rm toolbox …`) on the jump box. Never install tools on the
   jump box or its home. An authoring workstation only edits files and syncs them (`tools/sync.sh`). A new tool = a new
-  pinned entry in `docker/Dockerfile` or `docker/requirements.{txt,yml}`.
+  pinned entry in `docker/Dockerfile` or `docker/requirements.{txt,yml}`. The one exception is the bootstrap
+  `tools/jumpbox.{ps1,sh}`, which creates the jump box from a workstation before any toolbox exists: it downloads
+  only the pinned OpenTofu (`tools/bootstrap.env`, same release as the Dockerfile) and the OVA, into `.state/`.
 - **No shell scripts**: Ansible modules or OpenTofu resources. Sanctioned `command` uses, each with `creates:` or
   `changed_when: false`:
   - `openshift-install` (ignition, stream metadata), `coreos-installer iso customize`: no module exists;
@@ -23,7 +25,8 @@ pinned toolbox container on a Docker jump box. Human docs: `README.md`.
   `purefa_resource_access.py` (array-level hosts/host groups realm access, `purehost access create --realm`; the
   collection only does it as a side effect of `purefa_host` `move`, which needs a host without connections);
   `purefa_volume_info.py` (a volume's serial without the volumes scan broken on Purity 6.12, #1103).
-  The only shell file is the optional `tools/sync.sh`.
+  Shell files: the optional `tools/sync.sh`, and the bootstrap `tools/jumpbox.ps1` (Windows) / `tools/jumpbox.sh` (Linux),
+  two twins doing the same steps (change both together). Anything after the bootstrap is Ansible/OpenTofu again.
 - **Secrets never on a command line.** OpenTofu gets credentials as `TF_VAR_*` via `environment:` (`community.general.terraform`
   echoes `-var` on failure). Secrets live in `clusters/vault.yml` (Ansible Vault); tasks carrying them use `no_log: true`.
 - **Pin every version** (Dockerfile ARGs, `docker/requirements.{txt,yml}`, `platforms/*/versions.tf`). Only releases at
@@ -46,7 +49,9 @@ pinned toolbox container on a Docker jump box. Human docs: `README.md`.
   backends, DNS records) are computed in the filter only. OpenTofu reads `.state/clusters/<name>/cluster.json`.
 - Shared CoreDNS (`infra.dns.mode: shared`) and AD DNS (`ad`, over WinRM) serve other environments: run
   `playbooks/infra.yml --check --diff` and get the user's explicit go-ahead before a real run.
-- `destroy.yml` and `storage.yml --tags teardown` each need the user's explicit consent every time.
+- `destroy.yml`, `storage.yml --tags teardown` and `jumpbox.yml -e jumpbox_state=absent` each need the user's explicit
+  consent every time. Never destroy the jump box the toolbox runs on (the role refuses), and never apply a jump box plan
+  that destroys anything (the scripts refuse): a jump box carries `.state/`, the vaults and often the HAProxy VIPs.
 - Long runs (full deploy, rolling updates, `storage.yml --tags nics|node`): background, output to `.state/<name>.log`,
   then `grep -E "fatal|PLAY RECAP" -A8` it.
 - Storage (`playbooks/storage.yml`) touches a shared FlashArray: only the cluster's own realm, pod, policy, user are
@@ -57,7 +62,8 @@ pinned toolbox container on a Docker jump box. Human docs: `README.md`.
 Often dictated (`/voice`): short, no flags or file names, misheard words.
 - **Map**: "O C P", "open shift", "the cluster" → this repo. "rose so", "row so", "R H O S O", "OpenStack", "the cloud" →
   sibling RHOSO checkout `../rhoso` (own CLAUDE.md and skills; read them from there if not loaded). "port works", "PX" →
-  Portworx. "flash array", "the array", "Pure" → FlashArray. "jump box" → `SYNC_HOST`.
+  Portworx. "flash array", "the array", "Pure" → FlashArray. "jump box" → `SYNC_HOST`; "new / rebuild the jump box" →
+  skill `ocp-upi-jumpbox`.
 - **Entry points**: "deploy / rebuild / continue the cluster", "where are we" → skill `ocp-upi-full`. "is it up?" →
   `ocp-upi-status`. OpenStack or "the whole lab" → `../rhoso/.claude/skills/rhoso-lab/SKILL.md`.
 - **Target**: one non-example `clusters/*.yaml` → use it, say its name in the first line. Several → ask.
@@ -70,7 +76,8 @@ Often dictated (`/voice`): short, no flags or file names, misheard words.
 ## Checks before declaring done (in the toolbox)
 - `python3 tests/filters_test.py`
 - `ansible-playbook <each playbook> --syntax-check -e cluster=<name>`
-- `tofu -chdir=platforms/<name> fmt -check` (and `validate` after an init)
+- `tofu -chdir=platforms/<name> fmt -check` (and `validate` after an init), also `platforms/<name>/jumpbox`
+- `python3 tests/no_env_values.py`: no environment value in a tracked file (addresses, MACs, domains, binaries)
 - Phase changes: run twice against a live cluster (`--check` first); the second run must be `changed=0`.
 
 ## Layout
@@ -79,15 +86,20 @@ compose.yaml, docker/    toolbox image (Fedora 44: coreos-installer, OpenTofu, g
                          everpure.flasharray/flashblade)
 ansible.cfg, inventory/  localhost; infra host added at run time (cluster_model)
 playbooks/               deploy (tags = phases), infra, users, rolling_update, storage (tags = phases; teardown only with
-                         --tags teardown), addons, migration (tags array, vsphere, mtv), backup, status, destroy, tools/oc
+                         --tags teardown), addons, migration (tags array, vsphere, mtv), backup, status, destroy, tools/oc,
+                         jumpbox (a jump box VM from the toolbox, after the bootstrap)
 roles/                   one per phase; vms reused by bootstrap, install_complete, rolling_update, destroy;
                          olm_operator installs one pinned OLM operator (Manual approval); storage_ifaces reads the
                          storage NICs' names from the running nodes (for storage_node, portworx)
 plugins/filter|modules   filters cluster_model, htpasswd, k8s; modules ocp_csr_approve, purefa_realm_admin,
                          purefa_resource_access, purefa_volume_info (why: Hard rules)
-platforms/<name>/        OpenTofu module + tasks/{credentials,preflight,post_apply,vm_state,console}.yml
+platforms/<name>/        OpenTofu module + tasks/{credentials,preflight,post_apply,vm_state,console}.yml;
+                         jumpbox/: the jump box OpenTofu module (reads jumpboxes/<name>.yaml, renders the cloud-init)
+jumpboxes/               <name>.yaml (gitignored), example.yaml
+tools/                   sync.sh; jumpbox.ps1 / jumpbox.sh (bootstrap from a workstation), bootstrap.env (their pins)
 clusters/                <name>.yaml, <name>.htpasswd.yml, vault.yml (gitignored), examples
-.state/                  vault-pass, ssh/, cache/, bin/<release>/, clusters/<name>/ (state, install, iso, nodes)
+.state/                  vault-pass, ssh/, cache/, bin/<release>/, clusters/<name>/ (state, install, iso, nodes),
+                         jumpboxes/<name>/ (OpenTofu state, inputs)
 ```
 
 ## Known gotchas (verified)
@@ -194,7 +206,7 @@ clusters/                <name>.yaml, <name>.htpasswd.yml, vault.yml (gitignored
   FlashBlade: test S3 keys with the AWS CLI (`AWS_REQUEST_CHECKSUM_CALCULATION=when_required`).
 
 ## Skills
-`.claude/skills/`: `ocp-upi-full` (end-to-end runbook, the entry point), `ocp-upi-deploy`, `ocp-upi-infra`,
+`.claude/skills/`: `ocp-upi-full` (end-to-end runbook, the entry point), `ocp-upi-jumpbox`, `ocp-upi-deploy`, `ocp-upi-infra`,
 `ocp-upi-status`, `ocp-upi-storage`, `ocp-upi-migration`, `ocp-upi-migration-demo`, `ocp-upi-teardown`. To also load the RHOSO skills and
 CLAUDE.md: `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 claude --add-dir ../rhoso` (or `/add-dir ../rhoso`). A
 `permissions.additionalDirectories` setting grants file access only, loads no skills.

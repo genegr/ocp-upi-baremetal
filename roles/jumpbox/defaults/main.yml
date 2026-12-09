@@ -1,0 +1,6 @@
+---
+# present = create (or converge) the jump box VM, absent = destroy it (asks for its name: -e confirm=<name>)
+jumpbox_state: present
+tofu_binary: /usr/local/bin/tofu
+# First boot: apt update + Docker install, a few minutes; the OVA upload comes before it.
+jumpbox_boot_timeout: 1200

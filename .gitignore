@@ -9,7 +9,12 @@ clusters/*
 !clusters/README.md
 !clusters/vault.yml.example
 !clusters/htpasswd.example.yml
+jumpboxes/*
+!jumpboxes/example.yaml
 .sync.env
+
+# Python bytecode (the toolbox runs the tests and filters)
+__pycache__/
 
 # OpenTofu working files
 **/.terraform/

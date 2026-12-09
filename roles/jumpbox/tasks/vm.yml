@@ -1,0 +1,29 @@
+---
+# The platform's jump box module, one state per jump box (.state/jumpboxes/<name>/terraform.tfstate). Secrets reach
+# the provider as TF_VAR_* via `environment`, never as -var. The plan fails on an invalid config (the module checks it).
+- name: Platform credentials
+  ansible.builtin.include_tasks: "{{ platform_dir }}/tasks/credentials.yml"
+
+- name: OpenTofu inputs
+  ansible.builtin.copy:
+    content: "{{ tofu_inputs | to_nice_json(indent=2) }}\n"
+    dest: "{{ jdir }}/tofu.tfvars.json"
+    mode: "0600"
+  vars:
+    tofu_inputs:
+      config_file: "{{ jumpbox_config_file }}"
+      ova_path: "{{ jumpbox_ova }}"
+      toolbox_pubkey_file: "{{ ssh_key }}.pub"
+  check_mode: false
+
+- name: OpenTofu {{ 'plan' if ansible_check_mode else ('destroy' if jumpbox_state == 'absent' else 'apply') }}
+  community.general.terraform:
+    project_path: "{{ jumpbox_module }}"
+    binary_path: "{{ tofu_binary }}"
+    state: "{{ jumpbox_state }}"
+    force_init: true
+    backend_config:
+      path: "{{ jdir }}/terraform.tfstate"
+    variables_files: ["{{ jdir }}/tofu.tfvars.json"]
+  environment: "{{ platform_env | combine({'TF_DATA_DIR': jdir ~ '/.terraform'}) }}"
+  register: jumpbox_tofu

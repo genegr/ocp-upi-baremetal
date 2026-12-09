@@ -1,0 +1,16 @@
+---
+# The box answers SSH; register it for the check play (playbooks/jumpbox.yml).
+- name: SSH answers on {{ jb.ip }}
+  ansible.builtin.wait_for:
+    host: "{{ jb.ip }}"
+    port: 22
+    timeout: "{{ jumpbox_boot_timeout }}"
+
+- name: Register the jump box
+  ansible.builtin.add_host:
+    name: jumpbox_host
+    ansible_host: "{{ jb.ip }}"
+    ansible_user: "{{ jb.user }}"
+    ansible_ssh_private_key_file: "{{ ssh_key }}"
+    jb: "{{ jb }}"
+  changed_when: false

@@ -82,6 +82,22 @@ after the cluster (folder, ISO directory, VM names within it) so that two cluste
 Document the platform's credential variables in `clusters/vault.yml.example`, and its config section in
 `cluster.example.yaml`.
 
+### 4. Optional: `jumpbox/`, a jump box module
+
+A root module that creates the Docker jump box from `jumpboxes/<name>.yaml` (vSphere: `platforms/vsphere/jumpbox/`).
+Two callers drive it: the bootstrap scripts `tools/jumpbox.{ps1,sh}`, run from a workstation before any toolbox exists,
+and `roles/jumpbox` in the toolbox afterwards. It must:
+- take the inputs `config_file`, `ova_path` (the pinned image, already checksum-verified by the caller),
+  `toolbox_pubkey_file`, plus the credentials as `TF_VAR_*`;
+- be the only reader of the config: apply its defaults, check it in a precondition before any platform lookup, and
+  render the cloud-init (`user-data.yaml.tftpl`) itself, because the scripts have no template engine;
+- create one VM from the image with the static `mac`, sized from `vm`, the user-data attached, then power it on;
+- `ignore_changes` whatever carries the first-boot data, since cloud-init runs once and an edit must never replace a
+  running jump box;
+- output `jumpbox` (`name`, `ip`, `user`, `fqdn`, `uuid`) and `user_data`.
+
+Its state is `.state/jumpboxes/<name>/terraform.tfstate` (empty `backend "local" {}`).
+
 ## Testing a new platform
 
 All in the toolbox (`docker compose run --rm toolbox ...`), with `-e cluster=<name>`:
