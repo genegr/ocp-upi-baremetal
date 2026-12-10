@@ -1,5 +1,6 @@
 # CLAUDE.md
 
+`ocp-upi-baremetal` (short name `ocp-upi`: labels, DNS markers, skills, the jump box folder; keep it there).
 OpenShift UPI "bare metal" on VMs: OpenTofu creates VMs on a virtualization platform, each VM boots a self-installing
 RHCOS ISO carrying its static IP and ignition, then it's the plain bare-metal flow. Workers can also be physical servers
 (`machine: baremetal`), booting the same kind of ISO over Redfish virtual media. Ansible drives every phase from a
