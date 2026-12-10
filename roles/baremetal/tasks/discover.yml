@@ -11,10 +11,11 @@
 
 - name: The selected nodes are bare-metal nodes
   ansible.builtin.assert:
-    that: baremetal_nodes | default([]) | difference(c.bm_nodes | map(attribute='name')) | length == 0
-    fail_msg: >-
-      not machine: baremetal nodes: {{ baremetal_nodes | difference(c.bm_nodes | map(attribute='name')) | join(', ') }}
+    that: unknown | length == 0
+    fail_msg: "not machine: baremetal nodes: {{ unknown | join(', ') }}"
     quiet: true
+  vars:
+    unknown: "{{ baremetal_nodes | default([]) | difference(c.bm_nodes | map(attribute='name')) }}"
 
 - name: Discover each node's BMC
   ansible.builtin.include_tasks: discover_node.yml
