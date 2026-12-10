@@ -12,9 +12,11 @@
 
 - name: bm_eject names bare-metal nodes
   ansible.builtin.assert:
-    that: bm_eject | default([]) | difference(c.bm_nodes | map(attribute='name')) | length == 0
-    fail_msg: "bm_eject must list machine: baremetal nodes (got {{ bm_eject }})"
+    that: unknown | length == 0
+    fail_msg: "bm_eject must list machine: baremetal nodes (not: {{ unknown | join(', ') }})"
     quiet: true
+  vars:
+    unknown: "{{ bm_eject | default([]) | difference(c.bm_nodes | map(attribute='name')) }}"
 
 - name: Eject from each node
   ansible.builtin.include_tasks: eject_node.yml
