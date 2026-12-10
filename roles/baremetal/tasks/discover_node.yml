@@ -109,11 +109,12 @@
       failed_when: false
       no_log: true
 
+    # json_query, not map(attribute='@odata.id'): Jinja splits an attribute name at its dots.
     - name: "{{ node.name }}: collection members"
       ansible.builtin.set_fact:
         rf_members: >-
-          {{ rf_members | default({}) | combine({item.item.what: item.json.Members | default([])
-                                                 | map(attribute='@odata.id') | list}) }}
+          {{ rf_members | default({}) | combine({item.item.what: item.json
+                                                 | json_query('Members[]."@odata.id"') | default([], true)}) }}
       loop: "{{ rf_collections.results | selectattr('status', 'defined') | selectattr('status', 'eq', 200) | list }}"
       loop_control:
         label: "{{ item.item.what }}"
@@ -142,8 +143,7 @@
       ansible.builtin.uri:
         url: "{{ bmc_url }}{{ item }}"
       loop: >-
-        {{ rf_controllers.results | selectattr('json', 'defined') | map(attribute='json')
-           | map(attribute='Drives', default=[]) | flatten | map(attribute='@odata.id') | list }}
+        {{ rf_controllers.results | json_query('[].json.Drives[]."@odata.id"') | default([], true) }}
       register: rf_drives
       check_mode: false
       failed_when: false
@@ -194,12 +194,21 @@
     f: "{{ bm_facts[node.name] }}"
     reasons: >-
       {{ (['mac ' ~ node.nics[0].mac ~ ' is not one of its NICs (' ~ f.macs | join(', ') ~ ')']
-          if node.nics[0].mac not in f.macs else [])
+          if f.macs and node.nics[0].mac not in f.macs else [])
          + (['no CD/DVD virtual media slot'] if not f.media.slot else [])
          + (['the CD slot has no InsertMedia action'] if f.media.slot and not f.media.insert_action else [])
          + (['InsertMedia offers no HTTP (' ~ f.media.protocols | join(', ') ~ ')']
             if f.media.protocols and 'HTTP' not in f.media.protocols else [])
          + (['no Cd one-time boot target'] if f.boot.targets and 'Cd' not in f.boot.targets else []) }}
+
+# Dell iDRAC empties the NIC fields (MACAddress "", LinkDown) after an iDRAC reset or update until the host restarts
+# (Collect System Inventory on Restart); the install's restart refreshes them. Seen on a PowerEdge R640, iDRAC 7.00.
+- name: "{{ node.name }}: the BMC reports no NIC MAC"
+  ansible.builtin.debug:
+    msg: >-
+      {{ node.name }}: the BMC lists its NICs without MAC addresses, so {{ node.nics[0].mac }} can't be checked here.
+      Take it from the running OS (ip link) or the switch; on Dell, the inventory refreshes at the next host restart.
+  when: not bm_facts[node.name].macs
 
 - name: "{{ node.name }}: BMC record"
   ansible.builtin.copy:
@@ -219,7 +228,7 @@
   ansible.builtin.debug:
     msg:
       - "{{ f.manufacturer }} {{ f.model }} s/n {{ f.serial }}, Redfish {{ f.redfish_version }}, power {{ f.power }}"
-      - "NIC {{ node.nics[0].mac }} found; virtual media {{ f.media.category }}/{{ f.media.resource_id }}
+      - "NIC {{ node.nics[0].mac }} {{ 'found' if f.macs else 'not checked (no MACs reported)' }}; virtual media {{ f.media.category }}/{{ f.media.resource_id }}
          {{ f.media.slot | basename }} ({{ f.media.protocols | join('/') or 'protocols not listed' }})
          {{ ('inserted: ' ~ f.media.image) if f.media.inserted else 'empty' }}"
       - "boot override {{ f.boot.override or 'n/a' }} {{ f.boot.target }} ({{ f.boot.mode or 'mode not reported' }})"
