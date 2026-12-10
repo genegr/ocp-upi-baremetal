@@ -11,7 +11,7 @@ Read-only. From the toolbox on the jump box (prefix in skill `ocp-upi-deploy`), 
 ansible-playbook playbooks/status.yml -e cluster=<name>
 ```
 
-Checks, in order: 1. every DNS record vs `dns_servers[0]` (dig); 2. VIP ports and HAProxy pools (stats CSV); 3. each VM's power and nested-virt flag (platform `vm_state.yml`); 4. ClusterVersion, nodes, cluster operators, pending CSRs.
+Checks, in order: 1. every DNS record vs `dns_servers[0]` (dig); 2. VIP ports and HAProxy pools (stats CSV); 3. each VM's power and nested-virt flag (platform `vm_state.yml`); 4. physical workers (`machine: baremetal`): power and an install ISO still inserted, by Redfish GETs (a rejected BMC login is a FAIL: don't rerun until the vault is fixed, BMCs lock accounts); 5. ClusterVersion, nodes, cluster operators, pending CSRs.
 
 `Report` task lists `ok`/`WARN`/`FAIL` lines, ends `RESULT: HEALTHY` (maybe "with warnings"). Any FAIL fails the playbook.
 Report in plain words: say whether the cluster is usable, then list only the WARN/FAIL lines and what they mean.

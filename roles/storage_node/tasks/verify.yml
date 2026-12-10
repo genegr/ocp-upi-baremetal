@@ -1,8 +1,9 @@
 ---
 # One short-lived Pod per storage node (the release's own tools image, read-only host mounts) reports the host's NVMe
 # NQN and iSCSI IQN, whether the MachineConfig files are in place, which units are enabled and whether nvme_tcp is
-# loaded. Only /etc is mounted: unit links point into /usr/lib, so they are tested as links (ls), never followed. Verification only: the Pods are
-# created and removed on every run, so these tasks never report a change.
+# loaded, and with FC how many HBA ports are Online. Only /etc is mounted: unit links point into /usr/lib, so they
+# are tested as links (ls), never followed. Verification only: the Pods are created and removed on every run, so
+# these tasks never report a change.
 - name: Tools image of this release
   kubernetes.core.k8s_info:
     api_version: image.openshift.io/v1
@@ -61,7 +62,9 @@
                 echo "multipath_conf=$(test -s /host/etc/multipath.conf && echo yes || echo no)";
                 echo "udev_rules=$(test -s /host/etc/udev/rules.d/99-pure-storage.rules && echo yes || echo no)";
                 echo "nvme_module=$(test -d /sys/module/{{ 'nvme_rdma' if c.storage.transport == 'nvme-rdma' else 'nvme_tcp' }} && echo yes || echo no)";
-                echo "nvme_multipath=$(cat /sys/module/nvme_core/parameters/multipath 2>/dev/null || echo none)"
+                echo "nvme_multipath=$(cat /sys/module/nvme_core/parameters/multipath 2>/dev/null || echo none)";
+                echo "fc_online=$(grep -lx Online /sys/class/fc_host/*/port_state 2>/dev/null | wc -l)";
+                echo "multipathd=$(ls /host/etc/systemd/system/*.wants/multipathd.service >/dev/null 2>&1 && echo enabled || echo disabled)"
             securityContext:
               privileged: true
             volumeMounts: >-
@@ -122,6 +125,8 @@
       - not nvme or storage_node_facts.values() | map(attribute='nvme_multipath') | unique
         == [('N' if 'nvme_core.multipath=N' in c.storage.kernel_args else 'Y')]
       - not iscsi or storage_node_facts.values() | map(attribute='iscsid') | unique == ['enabled']
+      - not fc or storage_node_facts.values() | map(attribute='fc_online') | map('int') | min > 0
+      - not fc or storage_node_facts.values() | map(attribute='multipathd') | unique == ['enabled']
       - not (iscsi and px_ifaces)
         or storage_node_facts.values() | map(attribute='iscsi_ifaces') | map('split', ',') | map('intersect', px_ifaces)
            | map('length') | unique == [px_ifaces | length]
@@ -130,6 +135,7 @@
                      | zip(storage_node_facts.values() | map(attribute=host_id)) | map('join', ' ') | list }}"
   vars:
     nvme: "{{ c.storage.transport.startswith('nvme') }}"
+    fc: "{{ c.storage.transport == 'fc' }}"
     iscsi: "{{ c.storage.transport == 'iscsi' }}"
     host_id: "{{ 'iqn' if iscsi else 'hostnqn' }}"
     px_ifaces: "{{ storage_iscsi_ifaces | default([]) }}"

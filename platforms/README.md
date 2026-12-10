@@ -47,7 +47,7 @@ Python libraries and collection to `docker/requirements.{txt,yml}`, so the toolb
 gives each cluster its own `TF_DATA_DIR` and state file under `.state/clusters/<cluster>/`. Name every platform object
 after the cluster (folder, ISO directory, VM names within it) so that two clusters never collide.
 
-**For every node** in `cluster.json` `.nodes[]`, skipping the bootstrap VM when `bootstrap_enabled` is false, the module must:
+**For every VM node** in `cluster.json` `.nodes[]` (`machine` is `vm`; `machine: baremetal` nodes are physical servers, handled by `roles/baremetal` over Redfish: no VM, no ISO upload), skipping the bootstrap VM when `bootstrap_enabled` is false, the module must:
 - create a VM with `cpus`, `memory_mb` and one disk of `disk_gb`. RHCOS must see the disk as `cluster.install_disk`.
 - create one NIC per `nics[]` entry, in order, on the platform network named `network`, with exactly the static
   `mac` given. The keyfiles in the ISO match NICs by MAC, so this matters.
@@ -74,7 +74,7 @@ after the cluster (folder, ISO directory, VM names within it) so that two cluste
 | `credentials.yml` | read credentials (vault vars or environment), assert they're set, set `platform_env` (the `TF_VAR_*` dict) |
 | `preflight.yml` | check every platform object the module references exists (info modules); append messages to `preflight_failures` |
 | `post_apply.yml` | anything the provider can't do, run after a successful apply (`tofu_result` in scope), e.g. vSphere boot order |
-| `vm_state.yml` | set `vm_state: {<node>: {power: on\|off, nested: bool, boot_time: str}}` for all nodes, or for the names in `vm_state_nodes`; nodes without a VM are absent. `boot_time` (last power-on, `""` if unknown) tells `rolling_update` whether a change really power-cycled the VM |
+| `vm_state.yml` | set `vm_state: {<node>: {power: on\|off, nested: bool, boot_time: str}}` for all VM nodes (`c.vm_nodes`), or for the names in `vm_state_nodes`; nodes without a VM are absent. `boot_time` (last power-on, `""` if unknown) tells `rolling_update` whether a change really power-cycled the VM |
 | `console.yml` | optional: screenshot of `console_node` into the cluster's state dir |
 
 `vm_address.j2` renders the OpenTofu address of a node's VM from `node`. `rolling_update` uses it for targeted applies.

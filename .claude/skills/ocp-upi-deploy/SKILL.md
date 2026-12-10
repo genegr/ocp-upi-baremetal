@@ -1,6 +1,6 @@
 ---
 name: ocp-upi-deploy
-description: Install, reinstall or extend an OpenShift UPI cluster on VMs with this project (bare-metal flow, self-installing ISOs with static IPs, OpenTofu for VMs, Ansible for everything, all in a toolbox container on a Docker jump box). Use whenever the user wants to deploy or rebuild a cluster, run or resume a phase (tools, infra, preflight, ignition, isos, vms, bootstrap, workers, complete), regenerate ignition or ISOs, recover a stuck install, change VM sizing, add nodes, extra NICs, users, a compact 3-node topology, or nested virtualization (OpenShift Virtualization).
+description: Install, reinstall or extend an OpenShift UPI cluster on VMs with this project (bare-metal flow, self-installing ISOs with static IPs, OpenTofu for VMs, Ansible for everything, all in a toolbox container on a Docker jump box). Use whenever the user wants to deploy or rebuild a cluster, run or resume a phase (tools, infra, preflight, ignition, isos, vms, baremetal, bootstrap, workers, complete), regenerate ignition or ISOs, recover a stuck install, change VM sizing, add nodes, extra NICs, users, a compact 3-node topology, or nested virtualization (OpenShift Virtualization).
 ---
 
 # Deploy an OpenShift UPI cluster (bare metal on VMs)
@@ -24,6 +24,7 @@ Phases (tags, in order):
 - `ignition` (10 s): install-config + manifests + ignition. **Bootstrap certs valid 24 h.**
 - `isos` (~10 s/node): one ISO per node; rebuilt only if its inputs digest changed.
 - `vms` (5-8 min vSphere): OpenTofu apply (ISO uploads, VMs, power on) + boot order.
+- `baremetal` (only with `machine: baremetal` workers): Redfish discover, the ISO media server, and an install only for the servers named in `-e '{"bm_install": [...]}'` (wipes their disk: a gate). Skill `ocp-upi-baremetal`.
 - `bootstrap` (~20 min after power-on): waits `kube-system/bootstrap` complete + `EtcdBootstrapMemberRemoved`, then destroys bootstrap VM.
 - `workers` (~25 min after power-on): `ocp_csr_approve` until workers Ready (compact: no-op).
 - `complete` (15-30 min): ClusterVersion/operators healthy, eject ISOs, users (if enabled).

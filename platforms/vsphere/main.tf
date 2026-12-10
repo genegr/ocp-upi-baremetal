@@ -2,11 +2,13 @@ locals {
   c  = jsondecode(file(var.cluster_json))
   vs = local.c.vsphere
 
+  # VMs only: machine: baremetal nodes are physical servers (playbooks/baremetal.yml), no VM and no ISO upload.
+  vms = [for n in local.c.nodes : n if try(n.machine, "vm") == "vm"]
   nodes = {
-    for n in local.c.nodes : n.name => n
+    for n in local.vms : n.name => n
     if n.role != "bootstrap" || var.bootstrap_enabled
   }
-  networks = toset(flatten([for n in local.c.nodes : [for nic in n.nics : nic.network]]))
+  networks = toset(flatten([for n in local.vms : [for nic in n.nics : nic.network]]))
   folder   = local.vs.create_folder ? vsphere_folder.cluster[0].path : local.vs.folder
 }
 

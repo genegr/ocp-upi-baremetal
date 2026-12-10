@@ -25,8 +25,10 @@ ALLOWED_NETS = [ipaddress.ip_network(n) for n in (
 )]
 # Release numbers that read like addresses (Portworx 3.7.1.1).
 VERSIONS = {"3.7.1.1"}
+# Example MACs: vSphere manual range (low part), test values, RFC 7042 documentation range (00:00:5e:00:53:xx, for
+# real NICs: bare-metal nodes).
 ALLOWED_MAC = re.compile(
-    r"^(00:50:56:0[0-9a-f]:..:..|00:50:56:3f:ff:ff|01:50:56:..:..:..|52:54:00:01:00:..|aa:bb:cc:dd:ee:ff)$")
+    r"^(00:50:56:0[0-9a-f]:..:..|00:00:5e:00:53:..|00:50:56:3f:ff:ff|01:50:56:..:..:..|52:54:00:01:00:..|aa:bb:cc:dd:ee:ff)$")
 PRIVATE_TLDS = {"lab", "local", "corp", "internal", "lan", "intra", "home", "localdomain"}
 ALLOWED_NAMES = {"vsphere.local", "kvdb.internal"}  # vCenter's SSO domain; a Portworx spec field
 IGNORED = re.compile(r"^(\.git/|.*__pycache__/|\.state/|\.sync\.env$|cluster\.yaml$|cluster\.htpasswd\.yml$|"

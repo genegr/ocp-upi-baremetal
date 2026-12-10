@@ -1,0 +1,35 @@
+---
+# One node armed in this run: wait for the live ISO system to come up, then eject our ISO at once. The ISO's live
+# system runs from RAM (coreos.liveiso.fromram, roles/isos), so RHCOS keeps installing. The reboot that follows can't
+# boot the ISO again, whatever the server's boot order puts first. Port 22: sshd answers in the live system (and
+# later in RHCOS); a running old OS is waited out first.
+- name: "{{ node.name }}: the old system goes down"
+  ansible.builtin.wait_for:
+    host: "{{ node.ip }}"
+    port: 22
+    state: stopped
+    timeout: 900
+  when: bm_power_before[node.name] == 'On'
+
+- name: "{{ node.name }}: the live ISO system answers (POST, virtual media fetch, boot)"
+  ansible.builtin.wait_for:
+    host: "{{ node.ip }}"
+    port: 22
+    state: started
+    delay: 60
+    timeout: "{{ bm_boot_timeout | default(2400) }}"
+  register: bm_live_up
+  ignore_errors: true
+
+- name: "{{ node.name }}: came up from the ISO"
+  ansible.builtin.assert:
+    that: bm_live_up is succeeded
+    fail_msg: >-
+      {{ node.name }} didn't answer on {{ node.ip }}:22 within {{ bm_boot_timeout | default(2400) }} s of its restart.
+      Look at its console in the BMC: did it fetch {{ bm_iso_urls[node.name] }} (the BMC's route to
+      {{ c.baremetal.media.address }}), boot from the virtual CD, and get its address (network.vlan on a trunk
+      port)? Our ISO is still inserted: --tags eject -e '{"bm_eject": ["{{ node.name }}"]}' takes it out.
+    quiet: true
+
+- name: "{{ node.name }}: eject the ISO while RHCOS installs"
+  ansible.builtin.include_tasks: eject_node.yml

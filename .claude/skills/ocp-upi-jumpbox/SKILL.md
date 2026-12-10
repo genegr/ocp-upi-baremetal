@@ -15,6 +15,9 @@ manual range (`00:50:56:00-3f:xx:xx`) - or, for a throwaway box, DHCP: no ip/pre
 optional (vSphere generates one); a box other configs name (infra host, VIPs, rhoso) needs a static ip - the VIPs if this box will be a cluster's infra host (`extra_ips`), vCenter
 datacenter/cluster/ESXi host/datastore/folder/port group, their workstation's SSH public key. The scripts refuse
 addresses that already answer ping. Pins: at least two weeks old; ask the user when a newer release exists.
+Opt-in `extra_nics` (static primary only): more NICs, matched by MAC, no gateway. Example: a leg on a cluster VLAN,
+carrying that cluster's VIPs, when physical workers sit behind filtered routing (`ocp-upi-baremetal`). They exist
+at creation only: adding one to an existing box is a rebuild.
 
 ## Create (from the workstation; no toolbox exists yet)
 ```powershell

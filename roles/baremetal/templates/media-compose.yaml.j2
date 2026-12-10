@@ -1,0 +1,16 @@
+# Managed by ocp-upi (Ansible) - local edits will be overwritten
+# The bare-metal nodes' install ISOs, read-only over HTTP, for their BMCs' virtual media.
+name: {{ c.cluster.name }}-media
+services:
+  nginx:
+    image: {{ c.baremetal.media.image }}
+    container_name: {{ c.cluster.name }}-media
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+    volumes:
+      - ./iso:/usr/share/nginx/html:ro
+    ports:
+      - "{{ c.baremetal.media.address }}:{{ c.baremetal.media.port }}:80"

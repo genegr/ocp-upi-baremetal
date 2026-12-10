@@ -1,5 +1,5 @@
 ---
-# Destroy a cluster's VMs and install ISOs (irreversible).
+# Destroy a cluster's VMs and install ISOs (irreversible). Bare-metal workers (machine: baremetal) are not touched.
 #   ansible-playbook playbooks/destroy.yml -e cluster=<name>            asks you to type the cluster name
 #   ... -e confirm=<name>                                               non-interactive
 #   ... -e destroy_infra=true                                           also remove its DNS zone and HAProxy
@@ -32,6 +32,18 @@
     - role: vms
       vars:
         vms_state: absent
+
+- name: Bare-metal workers are left as they are
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Physical servers are not touched
+      ansible.builtin.debug:
+        msg: >-
+          Not touched: {{ c.bm_nodes | map(attribute='name') | join(', ') }} (bare metal). Their disks keep RHCOS
+          and they still try to join the old cluster until reinstalled or powered off by hand. The media server,
+          if any, is removed with baremetal.yml --tags media -e media_state=absent.
+      when: c.bm_nodes | length > 0
 
 - name: Remove DNS and HAProxy
   hosts: infra_hosts

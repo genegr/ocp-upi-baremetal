@@ -1,6 +1,6 @@
 ---
 # Full install of one cluster, phase by phase (each phase is a tag; every phase is idempotent):
-#   tools -> infra -> preflight -> ignition -> isos -> vms -> bootstrap -> workers -> complete (-> users)
+#   tools -> infra -> preflight -> ignition -> isos -> vms -> baremetal -> bootstrap -> workers -> complete (-> users)
 #   ansible-playbook playbooks/deploy.yml -e cluster=<name> [--tags <phase,...>] [--check]
 - name: Cluster model
   hosts: localhost
@@ -36,6 +36,67 @@
     - {role: ignition, tags: [ignition]}
     - {role: isos, tags: [isos]}
     - {role: vms, tags: [vms]}
+
+# machine: baremetal workers (playbooks/baremetal.yml has the same steps as tags). Their install wipes a disk, so it
+# needs -e '{"bm_install": [...]}'; without it this phase stops after discover and media and lists who is waiting.
+- name: Bare-metal workers - discover, publish ISOs
+  hosts: localhost
+  gather_facts: false
+  tags: [baremetal]
+  tasks:
+    - name: Redfish discovery (GET only) and ISO URLs
+      when: c.bm_nodes | length > 0
+      block:
+        - name: Redfish discovery
+          ansible.builtin.include_role:
+            name: baremetal
+            tasks_from: discover
+
+        - name: ISO names and URLs
+          ansible.builtin.include_role:
+            name: baremetal
+            tasks_from: isos
+
+- name: Bare-metal workers - media server
+  hosts: media_hosts
+  gather_facts: true
+  tags: [baremetal]
+  vars:
+    c: "{{ hostvars['localhost'].c }}"
+  tasks:
+    - name: nginx serving the ISOs
+      ansible.builtin.import_role:
+        name: baremetal
+        tasks_from: media
+
+- name: Bare-metal workers - install
+  hosts: localhost
+  gather_facts: false
+  tags: [baremetal]
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ kubeconfig }}"
+  tasks:
+    - name: Media check and install
+      when: c.bm_nodes | length > 0
+      block:
+        - name: Every ISO URL answers
+          ansible.builtin.include_role:
+            name: baremetal
+            tasks_from: media_check
+
+        - name: Install the named nodes
+          ansible.builtin.include_role:
+            name: baremetal
+            tasks_from: install
+
+- name: Install, continued
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ kubeconfig }}"
+  roles:
     - {role: bootstrap, tags: [bootstrap]}
     - {role: csr, tags: [workers]}
     - {role: install_complete, tags: [complete]}

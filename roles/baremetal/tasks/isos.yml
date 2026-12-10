@@ -1,0 +1,28 @@
+---
+# The bare-metal nodes' built ISOs and the names they are published under (localhost):
+#   bm_iso_files {<node>: "<node>-<first 8 of sha256>.iso"}   bm_iso_urls {<node>: "<media url>/<file>"}
+# A node whose ISO is gone (deleted after its install) is left out.
+- name: Bare-metal ISOs
+  ansible.builtin.stat:
+    path: "{{ cdir }}/iso/{{ item.name }}.iso"
+    get_checksum: false
+  loop: "{{ c.bm_nodes }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: bm_iso_stat
+
+- name: Published ISO names
+  ansible.builtin.set_fact:
+    bm_iso_files: >-
+      {{ bm_iso_files | default({}) | combine({item.item.name: item.item.name ~ '-'
+           ~ (lookup('ansible.builtin.file', cdir ~ '/iso/' ~ item.item.name ~ '.iso.sha256') | trim)[:8] ~ '.iso'}) }}
+  loop: "{{ bm_iso_stat.results | selectattr('stat.exists') | list }}"
+  loop_control:
+    label: "{{ item.item.name }}"
+
+- name: Published ISO URLs
+  ansible.builtin.set_fact:
+    bm_iso_urls: "{{ bm_iso_urls | default({}) | combine({item.key: c.baremetal.media.url ~ '/' ~ item.value}) }}"
+  loop: "{{ bm_iso_files | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"

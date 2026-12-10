@@ -110,6 +110,18 @@
   when: c.infra.enabled
   changed_when: false
 
+# Bare-metal workers: the Docker host whose nginx container serves their ISOs to the BMCs (baremetal.media.host,
+# default infra.host).
+- name: Register the bare-metal media host
+  ansible.builtin.add_host:
+    name: media
+    ansible_host: "{{ c.baremetal.media.host }}"
+    ansible_user: "{{ c.baremetal.media.user }}"
+    ansible_ssh_private_key_file: "{{ ssh_key }}"
+    groups: [media_hosts]
+  when: c.bm_nodes | length > 0
+  changed_when: false
+
 # infra.dns.mode ad: the domain controller, reached over WinRM (vault_ad_user / vault_ad_password). The infra role
 # delegates the zone and record tasks to it.
 - name: Register the AD DNS server (WinRM)

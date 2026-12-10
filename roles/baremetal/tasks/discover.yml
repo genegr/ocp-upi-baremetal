@@ -1,0 +1,24 @@
+---
+# Read-only Redfish discovery of the bare-metal nodes (GET requests only; safe on protected servers):
+#   -e baremetal_nodes=[...]   only these nodes (default: every machine: baremetal node)
+# Sets bm_facts {<node>: {...}} and writes .state/clusters/<name>/nodes/<node>/bmc.json (the stable facts; not
+# with bm_record: false, as in status.yml).
+- name: Bare-metal nodes to discover
+  ansible.builtin.set_fact:
+    bm_selected: >-
+      {{ c.bm_nodes | selectattr('name', 'in', baremetal_nodes | default(c.bm_nodes | map(attribute='name')))
+         | list }}
+
+- name: The selected nodes are bare-metal nodes
+  ansible.builtin.assert:
+    that: baremetal_nodes | default([]) | difference(c.bm_nodes | map(attribute='name')) | length == 0
+    fail_msg: >-
+      not machine: baremetal nodes: {{ baremetal_nodes | difference(c.bm_nodes | map(attribute='name')) | join(', ') }}
+    quiet: true
+
+- name: Discover each node's BMC
+  ansible.builtin.include_tasks: discover_node.yml
+  loop: "{{ bm_selected }}"
+  loop_control:
+    loop_var: node
+    label: "{{ node.name }}"

@@ -14,6 +14,8 @@ physical servers. This suits labs, demos and anywhere you want the bare-metal in
   installed there.
 - Optional per cluster: compact 3-node topology, extra NICs, nested virtualization for OpenShift Virtualization,
   HTPasswd users with roles.
+- Optional: **physical workers** next to the VMs (`machine: baremetal`). They boot the same kind of ISO through their
+  BMC (Redfish virtual media), with a VLAN-tagged address when their switch ports are trunks.
 
 ```
  jump box (Docker only)
@@ -139,9 +141,10 @@ Phases, as tags. Every phase is idempotent, so re-running one is the normal way 
 | `ignition` | install-config + manifests + ignition (bootstrap certs valid 24 h; `-e ignition_force=true` starts over) |
 | `isos` | one ISO per node (rebuilt only when its inputs change) |
 | `vms` | OpenTofu: upload ISOs, create and power on the VMs, boot order |
+| `baremetal` | only with `machine: baremetal` nodes: Redfish discovery (read-only), the ISO media server, and the install of the nodes named with `-e '{"bm_install": [...]}'` (it wipes their disk) |
 | `bootstrap` | waits for bootstrap complete and the bootstrap etcd member's removal, then deletes the bootstrap VM |
 | `workers` | approves the workers' CSRs until they're Ready (only CSRs of the listed nodes) |
-| `complete` | waits for install complete, ejects the ISOs, sets up HTPasswd users if enabled |
+| `complete` | waits for install complete, ejects the ISOs (and any still in a bare-metal worker), sets up HTPasswd users if enabled |
 
 `--check` turns every phase into a dry run; OpenTofu then only plans. A full install takes about 35 minutes from VM power-on.
 
@@ -149,11 +152,12 @@ Other playbooks:
 
 | Playbook | Does |
 |----------|------|
-| `playbooks/status.yml` | read-only health report (DNS, HAProxy pools, VMs, cluster); fails on any FAIL |
+| `playbooks/status.yml` | read-only health report (DNS, HAProxy pools, VMs, bare-metal BMCs, cluster); fails on any FAIL |
 | `playbooks/infra.yml` | DNS + HAProxy only (`--tags dns`/`lb`, `-e infra_state=absent`); `--tags dns_forward` applies only the opt-in `infra.dns.forward_zones` (zones forwarded to their own DNS servers, e.g. a source vCenter's) |
 | `playbooks/users.yml` | HTPasswd users and roles from `clusters/<name>.htpasswd.yml` |
+| `playbooks/baremetal.yml` | physical workers, by step: `--tags discover` (read-only), `media`, `install` (`-e '{"bm_install": [...]}'`), `eject` |
 | `playbooks/rolling_update.yml` | memory/CPU/nested-virt changes, one node at a time (drain, apply, reboot, uncordon) |
-| `playbooks/destroy.yml` | VMs + ISOs (asks for the cluster name; `-e destroy_infra=true` also removes DNS/HAProxy) |
+| `playbooks/destroy.yml` | VMs + ISOs (asks for the cluster name; `-e destroy_infra=true` also removes DNS/HAProxy); physical workers are left as they are |
 | `playbooks/tools/oc.yml` | `-e "oc_args='get nodes'"`: oc of the cluster's release against the cluster |
 
 ## Access the cluster
@@ -216,6 +220,56 @@ cluster=<name>`. CPU and memory hot-add are off, so those changes power-cycle th
 `roles.worker.extra_networks` (or per node) adds NICs on more platform networks, e.g. storage. They come up with
 IPv4/IPv6 disabled. Give them static addresses with `storage.networks` (next section), or configure them yourself.
 On a running cluster, `playbooks/rolling_update.yml` (or `storage.yml --tags nics`) adds them one node at a time.
+
+## Optional: physical workers (bare metal, Redfish)
+
+Workers can be real servers instead of VMs (`machine: baremetal` on the node; masters and bootstrap stay VMs). A
+physical worker installs from the same kind of self-installing ISO as a VM. Its BMC fetches the ISO over HTTP as
+virtual media, boots it once and the ISO writes RHCOS to the node's `install_disk`. Only standard DMTF Redfish is
+used, with no vendor IDs: the System, its Manager and the CD slot are found by following links.
+
+What a node needs in `clusters/<name>.yaml` (commented example in `cluster.example.yaml`):
+- `mac`: the server's NIC on the machine network (any vendor range).
+- `install_disk`: required, a stable path such as `/dev/disk/by-path/...` or `/dev/disk/by-id/...`. It is wiped.
+- `bmc.address`: where Redfish answers.
+- Credentials: `vault_bmc_user` / `vault_bmc_password` in the vault, or other variables named by `bmc.user_var` /
+  `bmc.password_var`.
+- `protected: true` (optional): only read the server, never change it.
+
+Cluster keys:
+- `network.vlan`: when the switch ports are trunks, the ISO puts the address on that VLAN (an ethernet parent
+  keyfile plus a VLAN keyfile).
+- `baremetal.media.address`: an address of the media host that the BMCs reach. The media host is a Docker host,
+  by default the infra host, and serves the ISOs from an nginx container on port 8089.
+
+Steps (`playbooks/baremetal.yml` tags; the `baremetal` phase of `deploy.yml` runs the first three):
+
+| Step | Does |
+|------|------|
+| `discover` | GET only. Lists model, power state, NICs (and checks the configured MAC is one), drives (to choose `install_disk`), the CD slot and its protocols, and the one-time boot targets. Writes `nodes/<node>/bmc.json`. |
+| `media` | Copies the bare-metal ISOs to the media host and starts nginx. Each ISO is published as `<node>-<sha8>.iso`, then checked with HEAD. |
+| `install` | Only for the nodes named with `-e '{"bm_install": ["worker3"]}'`. Ejects our previous image, inserts the ISO, sets a one-time boot from Cd, then restarts or powers on the server. As soon as the live system answers on port 22 the ISO is ejected again: the live system runs from RAM (`coreos.liveiso.fromram`) and keeps installing, so the reboot can only boot the disk, whatever the boot order. |
+| `eject` | Safety net: ejects our ISO from joined nodes (or those named with `-e '{"bm_eject": [...]}'`) and clears a still-pending boot override. The `complete` phase runs it too. |
+
+An install wipes a disk, so naming the node in `bm_install` is the consent, run by run. It is refused for:
+- a `protected` node;
+- a node that is already a cluster Node;
+- a node armed before, when the API doesn't answer to show it hasn't joined;
+- a node whose CD slot holds someone else's image.
+
+The ISO is read back before it is served (address, VLAN id, parent link, the `fromram` kernel argument). A rejected
+BMC login stops the run at once, because BMCs lock the account after a few failures. Then the node joins like a VM
+worker: the `workers` phase approves its two CSR rounds.
+
+Not done here:
+- **Firmware settings:** RAID, BIOS and boot order are set by hand.
+- **Storage:** extra NICs aren't modelled on physical nodes. With Portworx on bare metal, use FC (`san_type: FC`,
+  every worker's HBAs are the path).
+- **Destroy:** `destroy.yml` leaves physical servers as they are.
+
+When routing between VLANs is filtered, make the jump box dual-homed with `extra_nics` in `jumpboxes/<name>.yaml`:
+- a NIC on the cluster VLAN carries the VIPs and DNS the nodes use;
+- the BMCs fetch the ISOs from its management side (`baremetal.media.address`).
 
 ## Optional: persistent storage (PX-CSI on FlashArray, with a dedicated realm)
 
@@ -371,12 +425,13 @@ copies `.state/` or `clusters/vault.yml`. tar doesn't delete, so remove deleted 
 ```
 compose.yaml, docker/          toolbox image (everything pinned), host networking
 ansible.cfg, inventory/        localhost; the infra host is added at run time from the cluster config
-playbooks/                     deploy, infra, users, rolling_update, storage, addons, migration, backup, status,
-                               destroy, tools/oc
-roles/                         cluster_model tools infra preflight ignition isos vms bootstrap csr install_complete
-                               htpasswd rolling_update status olm_operator storage_network storage_node
-                               flasharray_realm flasharray_cleanup portworx storage_smoke addons
-                               migration_array migration_vsphere migration_mtv px_backup
+playbooks/                     deploy, baremetal, infra, users, rolling_update, storage, addons, migration, backup,
+                               status, destroy, jumpbox, tools/oc
+roles/                         cluster_model tools infra preflight ignition isos vms baremetal bootstrap csr
+                               install_complete htpasswd rolling_update status olm_operator storage_network
+                               storage_node storage_ifaces flasharray_realm flasharray_cleanup portworx
+                               storage_smoke addons migration_array migration_vsphere migration_mtv px_backup
+                               jumpbox
 plugins/filter/                cluster_model (validate + derive), htpasswd (bcrypt), k8s (conditions, NMState)
 plugins/modules/               ocp_csr_approve (no upstream module approves CSRs), purefa_realm_admin (realm user:
                                no module of everpure.flasharray 1.45 makes a policy-only user), purefa_resource_access

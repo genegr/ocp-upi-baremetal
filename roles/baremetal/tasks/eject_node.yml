@@ -1,0 +1,64 @@
+---
+- name: "{{ node.name }}: discover"
+  ansible.builtin.include_tasks: discover_node.yml
+
+- name: "{{ node.name }}: what needs undoing"
+  ansible.builtin.set_fact:
+    bm_eject_image: "{{ f.media.inserted and f.media.image.startswith(c.baremetal.media.url ~ '/') }}"
+    bm_clear_boot: "{{ f.boot.override == 'Once' and f.boot.target == 'Cd' }}"
+  vars:
+    f: "{{ bm_facts[node.name] }}"
+
+- name: "{{ node.name }}: what eject would do (--check)"
+  ansible.builtin.debug:
+    msg: >-
+      would {{ ((['eject ' ~ bm_facts[node.name].media.image] if bm_eject_image else [])
+                + (['clear the pending one-time boot from Cd'] if bm_clear_boot else [])) | join(' and ')
+               or 'change nothing' }}
+  when: ansible_check_mode
+
+- name: "{{ node.name }}: Redfish actions"
+  when: not ansible_check_mode and (bm_eject_image or bm_clear_boot)
+  vars:
+    f: "{{ bm_facts[node.name] }}"
+  module_defaults:
+    community.general.redfish_command:
+      baseuri: "{{ node.bmc.address }}"
+      username: "{{ bmc_user }}"
+      password: "{{ bmc_password }}"
+      validate_certs: "{{ not node.bmc.insecure }}"
+      timeout: 60
+  block:
+    - name: "{{ node.name }}: eject the install ISO"
+      community.general.redfish_command:
+        category: "{{ f.media.category }}"
+        command: VirtualMediaEject
+        resource_id: "{{ f.media.resource_id }}"
+        virtual_media:
+          image_url: "{{ f.media.image }}"
+      when: bm_eject_image
+      register: rf_eject
+      failed_when: false
+      no_log: true
+
+    - name: "{{ node.name }}: eject succeeded"
+      ansible.builtin.assert:
+        that: rf_eject is skipped or not rf_eject.failed
+        fail_msg: "{{ node.name }}: eject failed: {{ rf_eject.msg | default('no message') }}"
+        quiet: true
+
+    - name: "{{ node.name }}: clear the pending boot override"
+      community.general.redfish_command:
+        category: Systems
+        command: DisableBootOverride
+        resource_id: "{{ f.system_id }}"
+      when: bm_clear_boot
+      register: rf_noboot
+      failed_when: false
+      no_log: true
+
+    - name: "{{ node.name }}: boot override cleared"
+      ansible.builtin.assert:
+        that: rf_noboot is skipped or not rf_noboot.failed
+        fail_msg: "{{ node.name }}: clearing the boot override failed: {{ rf_noboot.msg | default('no message') }}"
+        quiet: true

@@ -24,6 +24,12 @@ prefix: 24
 extra_ips: [192.0.2.21, 192.0.2.22]
 gateway: 192.0.2.1
 dns_servers: [192.0.2.100]
+# Opt-in extra NICs, static, matched by MAC, no gateway (the default route stays on the primary NIC). E.g. a leg on
+# a cluster VLAN the primary network can't reach, carrying that cluster's VIPs (extra_ips), when bare-metal workers
+# sit on a VLAN with filtered routing. Created with the box only (cloud-init runs once): adding one is a rebuild.
+# extra_nics:
+#   - {network: "Cluster VLAN 120", mac: "00:50:56:00:00:21", ip: 198.51.100.20, prefix: 24,
+#      extra_ips: [198.51.100.21, 198.51.100.22]}
 
 vm: {cpus: 4, memory_mb: 16384, disk_gb: 100}
 

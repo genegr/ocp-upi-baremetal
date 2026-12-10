@@ -53,7 +53,7 @@
                 else ['VM folder ' ~ c.vsphere.folder]) }}
       vars:
         needed_ds: "{{ [c.vsphere.datastore, c.vsphere.iso_datastore] | unique }}"
-        needed_nets: "{{ c.nodes | map(attribute='nics') | flatten | map(attribute='network') | unique }}"
+        needed_nets: "{{ c.vm_nodes | map(attribute='nics') | flatten | map(attribute='network') | unique }}"
         known_nets: >-
           {{ (vs_dvpg.dvs_portgroup_info | default({})).values() | flatten | map(attribute='portgroup_name') | list
              + (vs_pg.hosts_portgroup_info | default({})).values() | flatten | map(attribute='portgroup') | list }}

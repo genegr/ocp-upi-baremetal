@@ -1,6 +1,7 @@
 ---
 # On the jump box (play 2 of playbooks/jumpbox.yml): cloud-init finished, the pinned Docker packages are installed,
-# Docker runs, the user is in the docker group, every address (DHCP: the reported one) is on the NIC. Read-only.
+# Docker runs, the user is in the docker group, every address (DHCP: the reported one; extra_nics' too) is up.
+# Read-only.
 - name: Cloud-init finished
   ansible.builtin.wait_for:
     path: /var/lib/cloud/instance/boot-finished
@@ -35,7 +36,8 @@
       docker group members: {{ ansible_facts.getent_group.docker[2] }}
     success_msg: "{{ jb.hostname }} ({{ jumpbox_address }}): cloud-init done, Docker {{ jb.docker.packages['docker-ce'] }} running"
   vars:
-    missing_addresses: "{{ ([jumpbox_address] + jb.extra_ips) | difference(ansible_facts.all_ipv4_addresses) }}"
+    missing_addresses: >-
+      {{ ([jumpbox_address] + jumpbox_static_addresses) | unique | difference(ansible_facts.all_ipv4_addresses) }}
     docker_state: "{{ ansible_facts.services['docker.service'].state | default('absent') }}"
     unpinned: >-
       {%- set out = [] -%}

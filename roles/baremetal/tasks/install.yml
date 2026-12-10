@@ -1,0 +1,66 @@
+---
+# Install RHCOS on bare-metal nodes from their ISOs, over Redfish virtual media. It WIPES each node's install_disk, so
+# the nodes must be named in this very run, which is the user's explicit yes (like a destroy):
+#   -e '{"bm_install": ["worker3", "worker4"]}'
+# Without it nothing is changed: the run lists the nodes waiting for one. Gates, all checked before any change:
+# the node isn't protected, isn't already a cluster Node (a joined worker is never re-armed), its BMC was discovered
+# in this run, its ISO is served, and the run isn't --check (Redfish actions have no check mode: reported only).
+# Then every named node restarts from its ISO; each ISO is ejected as soon as that node's live system answers on
+# port 22 (it runs from RAM and keeps installing), so the reboot after the install can only boot the disk.
+# Needs bm_iso_urls (isos.yml, run before it by both playbooks).
+- name: Cluster Nodes (the API may not answer yet during an install)
+  kubernetes.core.k8s_info:
+    kind: Node
+  register: bm_cluster
+  failed_when: false
+
+- name: Joined bare-metal nodes
+  ansible.builtin.set_fact:
+    bm_api_up: "{{ bm_cluster.resources is defined and not bm_cluster.failed | default(false) }}"
+    bm_joined: >-
+      {{ c.bm_nodes | selectattr('hostname', 'in', bm_cluster.resources | default([])
+                                 | map(attribute='metadata.name') | list)
+         | map(attribute='name') | list }}
+
+- name: Bare-metal nodes waiting for an install
+  ansible.builtin.debug:
+    msg: >-
+      {{ ask if waiting else 'No bare-metal node waits for an install' }}{{ ('. Protected (reads only): '
+      ~ protected | join(', ')) if protected else '' }}
+  vars:
+    protected: "{{ c.bm_nodes | selectattr('protected') | map(attribute='name') | list }}"
+    waiting: >-
+      {{ c.bm_nodes | rejectattr('name', 'in', bm_joined) | rejectattr('protected') | map(attribute='name') | list }}
+    ask: >-
+      Not installed yet: {{ waiting | join(', ') }}. An install wipes each one's install_disk, so name them in the
+      run: -e '{"bm_install": {{ waiting | to_json }}}'
+  when: bm_install is not defined
+
+- name: Install the named nodes
+  when: bm_install is defined
+  block:
+    - name: bm_install names bare-metal nodes
+      ansible.builtin.assert:
+        that:
+          - bm_install is sequence and bm_install is not string
+          - bm_install | difference(c.bm_nodes | map(attribute='name')) | length == 0
+        fail_msg: >-
+          bm_install must be a list of machine: baremetal nodes (got {{ bm_install }}; bare-metal nodes:
+          {{ c.bm_nodes | map(attribute='name') | join(', ') }})
+        quiet: true
+
+    - name: Prepare the media and boot each node
+      ansible.builtin.include_tasks: install_node.yml
+      loop: "{{ c.bm_nodes | selectattr('name', 'in', bm_install) | list }}"
+      loop_control:
+        loop_var: node
+        label: "{{ node.name }}"
+
+    # All named nodes restart first, then each is waited for: their POSTs overlap.
+    - name: Eject each ISO as soon as its live system answers
+      ansible.builtin.include_tasks: install_wait.yml
+      loop: "{{ c.bm_nodes | selectattr('name', 'in', bm_install) | list }}"
+      loop_control:
+        loop_var: node
+        label: "{{ node.name }}"
+      when: not ansible_check_mode

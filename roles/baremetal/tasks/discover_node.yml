@@ -1,0 +1,230 @@
+---
+# One node's BMC, standard DMTF Redfish only (no vendor IDs: the System, its Manager and the virtual media slots are
+# found by following links). GET requests only. A rejected login stops the run at once: BMCs lock an account after a
+# few failures (iDRAC: 3 by default), and every retry counts.
+- name: "{{ node.name }}: BMC credentials (vault)"
+  ansible.builtin.set_fact:
+    bmc_user: "{{ lookup('ansible.builtin.vars', node.bmc.user_var, default='') }}"
+    bmc_password: "{{ lookup('ansible.builtin.vars', node.bmc.password_var, default='') }}"
+    bmc_url: "https://{{ node.bmc.address }}"
+    rf_members: {}
+  no_log: true
+
+- name: "{{ node.name }}: files directory"
+  ansible.builtin.file:
+    path: "{{ cdir }}/nodes/{{ node.name }}"
+    state: directory
+    mode: "0700"
+  check_mode: false
+  when: bm_record | default(true)
+
+- name: "{{ node.name }}: BMC credentials are in the vault"
+  ansible.builtin.assert:
+    that: bmc_user | length > 0 and bmc_password | length > 0
+    fail_msg: >-
+      {{ node.name }}: no {{ node.bmc.user_var }} / {{ node.bmc.password_var }} in clusters/vault.yml (add them with
+      ansible-vault edit; never on a command line)
+    quiet: true
+
+- name: "{{ node.name }}: Redfish (GET only)"
+  module_defaults:
+    ansible.builtin.uri:
+      method: GET
+      url_username: "{{ bmc_user }}"
+      url_password: "{{ bmc_password }}"
+      force_basic_auth: true
+      validate_certs: "{{ not node.bmc.insecure }}"
+      timeout: 30
+      headers: {Accept: application/json}
+  block:
+    - name: "{{ node.name }}: service root (no login)"
+      ansible.builtin.uri:
+        url: "{{ bmc_url }}/redfish/v1/"
+        url_username: ""
+        url_password: ""
+        force_basic_auth: false
+      register: rf_root
+      check_mode: false
+
+    - name: "{{ node.name }}: Systems (the first login)"
+      ansible.builtin.uri:
+        url: "{{ bmc_url }}/redfish/v1/Systems"
+        status_code: [200, 401, 403]
+      register: rf_systems
+      check_mode: false
+      no_log: true
+
+    - name: "{{ node.name }}: the BMC accepted the credentials"
+      ansible.builtin.assert:
+        that: rf_systems.status == 200
+        fail_msg: >-
+          {{ node.name }}: {{ node.bmc.address }} rejected the login (HTTP {{ rf_systems.status }}). Stopping now:
+          the BMC locks the account after a few failures. Fix {{ node.bmc.user_var }} / {{ node.bmc.password_var }}
+          in clusters/vault.yml, and check the account isn't locked, before any new run.
+        quiet: true
+
+    - name: "{{ node.name }}: one System behind this BMC"
+      ansible.builtin.assert:
+        that: rf_systems.json.Members | length == 1
+        fail_msg: "{{ node.name }}: {{ rf_systems.json.Members | length }} Systems behind {{ node.bmc.address }} (one expected)"
+        quiet: true
+
+    - name: "{{ node.name }}: System"
+      ansible.builtin.uri:
+        url: "{{ bmc_url }}{{ rf_systems.json.Members[0]['@odata.id'] }}"
+      register: rf_system
+      check_mode: false
+      no_log: true
+
+    - name: "{{ node.name }}: Managers (the System names none)"
+      ansible.builtin.uri:
+        url: "{{ bmc_url }}/redfish/v1/Managers"
+      register: rf_managers
+      check_mode: false
+      no_log: true
+      when: rf_system.json.Links.ManagedBy | default([]) | length == 0
+
+    - name: "{{ node.name }}: Manager"
+      ansible.builtin.uri:
+        url: >-
+          {{ bmc_url }}{{ (rf_system.json.Links.ManagedBy
+                           | default(rf_managers.json.Members | default([]), true) | first)['@odata.id'] }}
+      register: rf_manager
+      check_mode: false
+      no_log: true
+
+    - name: "{{ node.name }}: EthernetInterfaces, Storage and VirtualMedia collections"
+      ansible.builtin.uri:
+        url: "{{ bmc_url }}{{ item.path }}"
+      loop: >-
+        {{ [{'what': 'nics', 'path': rf_system.json.EthernetInterfaces['@odata.id'] | default('')},
+            {'what': 'storage', 'path': rf_system.json.Storage['@odata.id'] | default('')},
+            {'what': 'media_system', 'path': rf_system.json.VirtualMedia['@odata.id'] | default('')},
+            {'what': 'media_manager', 'path': rf_manager.json.VirtualMedia['@odata.id'] | default('')}]
+           | selectattr('path') | list }}
+      loop_control:
+        label: "{{ item.what }}"
+      register: rf_collections
+      check_mode: false
+      failed_when: false
+      no_log: true
+
+    - name: "{{ node.name }}: collection members"
+      ansible.builtin.set_fact:
+        rf_members: >-
+          {{ rf_members | default({}) | combine({item.item.what: item.json.Members | default([])
+                                                 | map(attribute='@odata.id') | list}) }}
+      loop: "{{ rf_collections.results | selectattr('status', 'defined') | selectattr('status', 'eq', 200) | list }}"
+      loop_control:
+        label: "{{ item.item.what }}"
+
+    # System slots first: newer firmware (e.g. iDRAC 6+) moved virtual media from the Manager to the System.
+    - name: "{{ node.name }}: NICs and virtual media slots"
+      ansible.builtin.uri:
+        url: "{{ bmc_url }}{{ item }}"
+      loop: >-
+        {{ rf_members.nics | default([]) + rf_members.media_system | default([])
+           + rf_members.media_manager | default([]) }}
+      register: rf_items
+      check_mode: false
+      no_log: true
+
+    - name: "{{ node.name }}: storage controllers"
+      ansible.builtin.uri:
+        url: "{{ bmc_url }}{{ item }}"
+      loop: "{{ rf_members.storage | default([]) }}"
+      register: rf_controllers
+      check_mode: false
+      failed_when: false
+      no_log: true
+
+    - name: "{{ node.name }}: drives"
+      ansible.builtin.uri:
+        url: "{{ bmc_url }}{{ item }}"
+      loop: >-
+        {{ rf_controllers.results | selectattr('json', 'defined') | map(attribute='json')
+           | map(attribute='Drives', default=[]) | flatten | map(attribute='@odata.id') | list }}
+      register: rf_drives
+      check_mode: false
+      failed_when: false
+      no_log: true
+
+    - name: "{{ node.name }}: facts"
+      ansible.builtin.set_fact:
+        bm_facts: >-
+          {{ bm_facts | default({}) | combine({node.name: {
+               'redfish_version': rf_root.json.RedfishVersion | default(''),
+               'manufacturer': sys.Manufacturer | default(''),
+               'model': sys.Model | default(''),
+               'serial': sys.SerialNumber | default(''),
+               'power': sys.PowerState | default(''),
+               'system_id': sys.Id,
+               'manager_id': rf_manager.json.Id,
+               'macs': rf_docs | json_query('[].[MACAddress, PermanentMACAddress][]') | select | map('lower') | unique | list,
+               'media': {
+                 'category': 'Systems' if slot['@odata.id'].startswith(sys['@odata.id']) else 'Manager',
+                 'resource_id': sys.Id if slot['@odata.id'].startswith(sys['@odata.id']) else rf_manager.json.Id,
+                 'slot': slot['@odata.id'] | default(''),
+                 'insert_action': '#VirtualMedia.InsertMedia' in slot.Actions | default({}),
+                 'protocols': slot.Actions['#VirtualMedia.InsertMedia']['TransferProtocolType@Redfish.AllowableValues']
+                              | default([]) if '#VirtualMedia.InsertMedia' in slot.Actions | default({}) else [],
+                 'inserted': slot.Inserted | default(false),
+                 'image': slot.Image | default('', true)},
+               'boot': {
+                 'targets': sys.Boot['BootSourceOverrideTarget@Redfish.AllowableValues'] | default([]),
+                 'mode': sys.Boot.BootSourceOverrideMode | default(''),
+                 'override': sys.Boot.BootSourceOverrideEnabled | default(''),
+                 'target': sys.Boot.BootSourceOverrideTarget | default('')},
+               'drives': drives | json_query('[].{name: Name, model: Model, serial: SerialNumber, bytes: CapacityBytes,
+                                               media: MediaType, protocol: Protocol,
+                                               ids: Identifiers[].DurableName}')}}) }}
+      vars:
+        sys: "{{ rf_system.json }}"
+        rf_docs: "{{ rf_items.results | map(attribute='json') | list }}"
+        cd_slots: "{{ rf_docs | json_query(\"[?MediaTypes && (contains(MediaTypes, 'CD') || contains(MediaTypes, 'DVD'))]\") }}"
+        slot: "{{ cd_slots | first | default({'@odata.id': ''}) }}"
+        drives: "{{ rf_drives.results | selectattr('json', 'defined') | map(attribute='json') | list }}"
+
+- name: "{{ node.name }}: the server can install from our ISO"
+  ansible.builtin.assert:
+    that: reasons | length == 0
+    fail_msg: "{{ node.name }} ({{ f.manufacturer }} {{ f.model }}): {{ reasons | join('; ') }}"
+    quiet: true
+  vars:
+    f: "{{ bm_facts[node.name] }}"
+    reasons: >-
+      {{ (['mac ' ~ node.nics[0].mac ~ ' is not one of its NICs (' ~ f.macs | join(', ') ~ ')']
+          if node.nics[0].mac not in f.macs else [])
+         + (['no CD/DVD virtual media slot'] if not f.media.slot else [])
+         + (['the CD slot has no InsertMedia action'] if f.media.slot and not f.media.insert_action else [])
+         + (['InsertMedia offers no HTTP (' ~ f.media.protocols | join(', ') ~ ')']
+            if f.media.protocols and 'HTTP' not in f.media.protocols else [])
+         + (['no Cd one-time boot target'] if f.boot.targets and 'Cd' not in f.boot.targets else []) }}
+
+- name: "{{ node.name }}: BMC record"
+  ansible.builtin.copy:
+    content: "{{ record | to_nice_json(indent=2) }}\n"
+    dest: "{{ cdir }}/nodes/{{ node.name }}/bmc.json"
+    mode: "0600"
+  when: bm_record | default(true)
+  vars:
+    f: "{{ bm_facts[node.name] }}"
+    # Stable facts only: power state, inserted media and a pending boot override change between runs.
+    record: >-
+      {{ f | dict2items | rejectattr('key', 'in', ['power']) | items2dict
+         | combine({'media': f.media | dict2items | rejectattr('key', 'in', ['inserted', 'image']) | items2dict,
+                    'boot': {'targets': f.boot.targets, 'mode': f.boot.mode}}) }}
+
+- name: "{{ node.name }}: discovered"
+  ansible.builtin.debug:
+    msg:
+      - "{{ f.manufacturer }} {{ f.model }} s/n {{ f.serial }}, Redfish {{ f.redfish_version }}, power {{ f.power }}"
+      - "NIC {{ node.nics[0].mac }} found; virtual media {{ f.media.category }}/{{ f.media.resource_id }}
+         {{ f.media.slot | basename }} ({{ f.media.protocols | join('/') or 'protocols not listed' }})
+         {{ ('inserted: ' ~ f.media.image) if f.media.inserted else 'empty' }}"
+      - "boot override {{ f.boot.override or 'n/a' }} {{ f.boot.target }} ({{ f.boot.mode or 'mode not reported' }})"
+      - "drives: {{ f.drives | map(attribute='name') | zip(f.drives | map(attribute='bytes'))
+                   | map('join', ' ') | join('; ') or 'none reported' }}"
+      - "install_disk {{ node.install_disk }}{{ ' (protected: no changes)' if node.protected else '' }}"
+  vars:
+    f: "{{ bm_facts[node.name] }}"

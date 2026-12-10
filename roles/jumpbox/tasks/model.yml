@@ -30,11 +30,11 @@
     file: "{{ jumpbox_config_file }}"
     name: raw_jumpbox_config
 
-# The same defaults as platforms/<platform>/jumpbox/main.tf (user, extra_ips, vm.name).
+# The same defaults as platforms/<platform>/jumpbox/main.tf (user, extra_ips, extra_nics, vm.name).
 - name: Jump box config with its defaults
   ansible.builtin.set_fact:
     jb: >-
-      {{ {'user': 'ocpadmin', 'extra_ips': []} | combine(raw_jumpbox_config)
+      {{ {'user': 'ocpadmin', 'extra_ips': [], 'extra_nics': []} | combine(raw_jumpbox_config)
          | combine({'vm': {'name': raw_jumpbox_config.name} | combine(raw_jumpbox_config.vm | default({}))}) }}
 
 - name: The config file is named after its jump box
@@ -86,7 +86,10 @@
 - name: OpenTofu state
   ansible.builtin.set_fact:
     jumpbox_deployed: "{{ tofu_state.resources | default([]) | selectattr('mode', 'eq', 'managed') | list | length > 0 }}"
-    jumpbox_static_addresses: "{{ ([jb.ip] if jb.ip is defined else []) + jb.extra_ips }}"
+    jumpbox_static_addresses: >-
+      {{ ([jb.ip] if jb.ip is defined else []) + jb.extra_ips
+         + (jb.extra_nics | map(attribute='ip') | list)
+         + (jb.extra_nics | map(attribute='extra_ips', default=[]) | flatten) }}
     jumpbox_address: "{{ jb.ip | default(tofu_state.outputs.jumpbox.value.ip | default('', true)) }}"
   vars:
     tofu_state: "{{ lookup('ansible.builtin.file', jdir ~ '/terraform.tfstate', errors='ignore') | default('{}', true) | from_json }}"

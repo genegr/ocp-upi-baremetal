@@ -1,15 +1,24 @@
 ---
-# Apply VM changes that need a power cycle (memory, CPUs, nested virtualization) one node at a time.
+# Apply VM changes that need a power cycle (memory, CPUs, nested virtualization) one node at a time. VMs only
+# (machine: baremetal nodes have no VM settings).
 #   -e rolling_nodes=[...]   nodes to consider (default: workers, then masters)
 #   -e rolling_yes=true      don't ask before each node
 - name: Platform credentials
   ansible.builtin.include_tasks: "{{ platform_dir }}/tasks/credentials.yml"
 
+- name: Only VMs are rolled
+  ansible.builtin.assert:
+    that: rolling_nodes | default([]) | difference(c.vm_nodes | map(attribute='name')) | length == 0
+    fail_msg: >-
+      not VM nodes: {{ rolling_nodes | difference(c.vm_nodes | map(attribute='name')) | join(', ') }}
+      (bare-metal nodes have no VM settings)
+    quiet: true
+
 - name: One node at a time
   ansible.builtin.include_tasks: node.yml
   loop: >-
     {{ rolling_nodes | default(
-         (c.nodes | selectattr('role', 'eq', 'worker') | map(attribute='name') | list)
-         + (c.nodes | selectattr('role', 'eq', 'master') | map(attribute='name') | list)) }}
+         (c.vm_nodes | selectattr('role', 'eq', 'worker') | map(attribute='name') | list)
+         + (c.vm_nodes | selectattr('role', 'eq', 'master') | map(attribute='name') | list)) }}
   loop_control:
     loop_var: node_name

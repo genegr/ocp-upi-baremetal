@@ -1,5 +1,5 @@
 ---
-# Power state, nested-virtualization flag and last power-on time of every node VM (or of vm_state_nodes, a list of
+# Power state, nested-virtualization flag and last power-on time of every node VM (machine: vm) (or of vm_state_nodes, a list of
 # node names). Sets vm_state: {<node>: {"power": "on"|"off", "nested": true|false, "boot_time": "<ISO time>"|""}};
 # nodes without a VM are absent from it.
 - name: VM properties
@@ -13,7 +13,7 @@
     name: "{{ item.name }}"
     schema: vsphere
     properties: [runtime.powerState, runtime.bootTime, config.nestedHVEnabled]
-  loop: "{{ c.nodes if vm_state_nodes is not defined else c.nodes | selectattr('name', 'in', vm_state_nodes) | list }}"
+  loop: "{{ c.vm_nodes if vm_state_nodes is not defined else c.vm_nodes | selectattr('name', 'in', vm_state_nodes) | list }}"
   loop_control:
     label: "{{ item.name }}"
   register: vs_vms

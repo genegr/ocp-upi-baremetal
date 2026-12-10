@@ -78,7 +78,7 @@ cfg() {  # an expression with CFG for the config; prints a string (lists: joined
 platform=$(cfg 'CFG.platform')
 user=$(cfg 'try(CFG.user, "ocpadmin")')
 # The static addresses (none with DHCP).
-read -r -a addresses <<< "$(cfg 'join(" ", concat(try([CFG.ip], []), try(CFG.extra_ips, [])))')"
+read -r -a addresses <<< "$(cfg 'join(" ", concat(try([CFG.ip], []), try(CFG.extra_ips, []), flatten([for n in try(CFG.extra_nics, []) : concat([n.ip], try(n.extra_ips, []))])))')"
 image_url=$(cfg 'CFG.image.url')
 ova=$state/cache/$(basename "$(dirname "$image_url")")-$(basename "$image_url")
 get_verified "$image_url" "$ova" "$(cfg 'CFG.image.sha256')"

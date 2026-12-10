@@ -6,7 +6,9 @@ The config (clusters/<name>.yaml or cluster.yaml) is the single source of truth.
 validates the config, and adds the derived values used everywhere else:
   cluster.domain / topology / masters_schedulable (auto resolved)
   network.prefix, network.dns_search default
-  nodes[].fqdn / hostname / cpus / memory_mb / disk_gb / nested_virt / nics[] (one MAC per NIC)
+  nodes[].fqdn / hostname / machine / install_disk / nics[] (one MAC per NIC)
+    VMs: cpus / memory_mb / disk_gb / nested_virt; bare metal: bmc / protected / vlan
+  vm_nodes / bm_nodes                (the nodes by machine kind)
   lb.api / lb.ingress / lb.vips      (HAProxy backends)
   dns_records                        (the cluster zone)
   identity.htpasswd.users_file       (absolute path)
@@ -20,7 +22,9 @@ import re
 from ansible.errors import AnsibleFilterError
 
 ROLES = ("bootstrap", "master", "worker")
+MACHINES = ("vm", "baremetal")
 MAC_RE = re.compile(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
+VAULT_VAR_RE = re.compile(r"^vault_[a-z0-9_]+$")
 
 DEFAULTS = {
     "cluster": {
@@ -39,7 +43,22 @@ DEFAULTS = {
         "kubeconfig_copy": "",
         "install_config_extra": {},
     },
-    "network": {"dns_search": []},
+    # vlan: optional VLAN id of the machine network on bare-metal nodes' switch ports (trunks): their ISO gets an
+    # ethernet parent keyfile plus a VLAN keyfile carrying the address. VMs are unaffected (the port group tags).
+    "network": {"dns_search": [], "vlan": None},
+    # Opt-in: physical workers (nodes with machine: baremetal), installed over Redfish virtual media
+    # (playbooks/baremetal.yml). The BMCs fetch each node's ISO over HTTP from a small nginx container on the media
+    # host (default: infra.host), at media.address (an address of that host the BMCs reach).
+    "baremetal": {
+        "media": {
+            "host": "",         # SSH target; default infra.host
+            "user": "",         # default infra.user
+            "address": "",
+            "port": 8089,       # clear of HAProxy (80/443/6443/22623) and its stats (9000)
+            "image": "docker.io/library/nginx:1.30.8-alpine@sha256:"
+                     "8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3",
+        },
+    },
     "roles": {
         "bootstrap": {"cpus": 4, "memory_mb": 16384, "disk_gb": 120, "nested_virt": False, "extra_networks": []},
         "master": {"cpus": 4, "memory_mb": 16384, "disk_gb": 120, "nested_virt": False, "extra_networks": []},
@@ -279,6 +298,69 @@ def _nic_mac(mac, index, max_fourth):
     return ":".join(octets)
 
 
+def _baremetal_node(n, net):
+    """The fields of a machine: baremetal node (a physical worker installed over Redfish virtual media)."""
+    name = n["name"]
+    # Masters and bootstrap stay VMs: the control plane is built and rebuilt with the platform's OpenTofu.
+    if n["role"] != "worker":
+        _die(f"node {name}: only workers can be machine: baremetal (masters and bootstrap are VMs)")
+    for key in ("cpus", "memory_mb", "disk_gb", "nested_virt", "extra_networks"):
+        if key in n:
+            _die(f"node {name}: '{key}' is for VMs; a bare-metal node has what its hardware has")
+    # The wiped disk is never guessed: a stable path chosen from the drives `baremetal.yml --tags discover` lists.
+    disk = str(n.get("install_disk") or "")
+    if not re.match(r"^/dev/\S+$", disk):
+        _die(f"node {name}: install_disk is required for a bare-metal node (/dev/disk/by-path/... or by-id/...)")
+    bmc = n.get("bmc")
+    if not isinstance(bmc, dict) or not bmc.get("address"):
+        _die(f"node {name}: bmc.address (the BMC's Redfish address) is required for a bare-metal node")
+    bmc = _merge({"insecure": True, "user_var": "vault_bmc_user", "password_var": "vault_bmc_password"}, bmc)
+    unknown = set(bmc) - {"address", "insecure", "user_var", "password_var"}
+    if unknown:
+        _die(f"node {name}: unknown bmc keys {sorted(unknown)} (credentials go in the vault, named by user_var / "
+             "password_var)")
+    for key in ("user_var", "password_var"):
+        if not VAULT_VAR_RE.match(str(bmc[key])):
+            _die(f"node {name}: bmc.{key} must name a vault variable (vault_...)")
+    if not isinstance(bmc["insecure"], bool):
+        _die(f"node {name}: bmc.insecure must be true or false")
+    bmc["address"] = str(bmc["address"])
+    protected = n.get("protected", False)
+    if not isinstance(protected, bool):
+        _die(f"node {name}: protected must be true or false")
+    return {
+        "install_disk": disk,
+        "bmc": bmc,
+        # true: only reads (discover, status); install, eject and power actions are refused.
+        "protected": protected,
+        "vlan": net["vlan"],
+        "nested_virt": False,
+        # One NIC: the machine network on the server's own MAC. No extra networks (their MACs can't be derived).
+        "nics": [{"network": "", "mac": n["mac"].lower(), "primary": True}],
+    }
+
+
+def _baremetal_media(c):
+    """Validate the baremetal section (the ISO media server); only needed when there are bare-metal nodes."""
+    media = c["baremetal"]["media"]
+    if not c["bm_nodes"]:
+        return
+    media["host"] = str(media["host"] or c["infra"].get("host") or "")
+    media["user"] = str(media["user"] or c["infra"]["user"])
+    if not media["host"]:
+        _die("bare-metal nodes need baremetal.media.host (or infra.host): the Docker host serving their ISOs")
+    try:
+        ipaddress.ip_address(str(media["address"]))
+    except ValueError:
+        _die("bare-metal nodes need baremetal.media.address: an IP of the media host that the BMCs reach")
+    media["address"] = str(media["address"])
+    if not isinstance(media["port"], int) or not 0 < media["port"] < 65536 or media["port"] in (80, 443, 6443, 22623):
+        _die("baremetal.media.port must be a free TCP port (not 80, 443, 6443, 22623: HAProxy may share the host)")
+    if not re.match(r"^\S+@sha256:[0-9a-f]{64}$", str(media["image"])):
+        _die("baremetal.media.image must be pinned by digest (<image>:<tag>@sha256:...)")
+    media["url"] = f"http://{media['address']}:{media['port']}"
+
+
 def cluster_model(raw, config_path):
     c = _merge(DEFAULTS, _plain(raw or {}))
     config_path = str(config_path)
@@ -312,6 +394,9 @@ def cluster_model(raw, config_path):
             _die(f"network.{key} {net[key]} is outside {cidr}")
     if cl["hostname_style"] not in ("fqdn", "short"):
         _die("cluster.hostname_style must be 'fqdn' or 'short'")
+    if net["vlan"] is not None and (isinstance(net["vlan"], bool) or not isinstance(net["vlan"], int)
+                                    or not 1 <= net["vlan"] <= 4094):
+        _die("network.vlan must be a VLAN id (1-4094) or absent")
 
     # Topology: "compact" = no workers, the masters also run workloads (3-node cluster); else "standard".
     has_workers = any(n.get("role") == "worker" for n in c["nodes"])
@@ -333,34 +418,48 @@ def cluster_model(raw, config_path):
                 _die(f"node {n}: missing '{key}'")
         if n["role"] not in ROLES:
             _die(f"node {n['name']}: role must be one of {ROLES}")
+        machine = n.get("machine", "vm")
+        if machine not in MACHINES:
+            _die(f"node {n['name']}: machine must be one of {MACHINES}")
         mac = n["mac"].lower()
         if not MAC_RE.match(mac) or int(mac[:2], 16) & 1:
             _die(f"node {n['name']}: MAC {mac} must be a unicast aa:bb:cc:dd:ee:ff address")
-        if not mac.startswith(plat.get("mac_prefix", "")) or int(mac.split(":")[3], 16) > plat.get("max_fourth_octet", 0xFF):
-            _die(f"node {n['name']}: MAC {mac} is not accepted by {platform} "
-                 f"(prefix {plat.get('mac_prefix') or 'any'}, 4th octet <= {plat.get('max_fourth_octet', 0xFF):02x})")
         if ipaddress.ip_address(n["ip"]) not in cidr:
             _die(f"node {n['name']}: {n['ip']} is outside {cidr}")
         role = c["roles"][n["role"]]
         node = {
             "name": n["name"],
             "role": n["role"],
+            "machine": machine,
             "ip": n["ip"],
             "fqdn": f"{n['name']}.{cl['domain']}",
-            "cpus": n.get("cpus", role["cpus"]),
-            "memory_mb": n.get("memory_mb", role["memory_mb"]),
-            "disk_gb": n.get("disk_gb", role["disk_gb"]),
-            # Opt-in, for OpenShift Virtualization only: on the nodes that run workloads (workers, or masters when
-            # they are schedulable). Never on bootstrap.
-            "nested_virt": bool(n.get("nested_virt", role["nested_virt"]))
-            if n["role"] == "worker" or (n["role"] == "master" and sched) else False,
         }
         node["hostname"] = node["fqdn"] if cl["hostname_style"] == "fqdn" else node["name"]
-        # Network names are the platform's own (vSphere port group, Nutanix subnet, Proxmox bridge, ...).
-        networks = [c[platform]["network"]] + list(n.get("extra_networks", role["extra_networks"]))
-        node["nics"] = [{"network": netname, "mac": _nic_mac(mac, i, plat.get("max_fourth_octet", 0xFF)),
-                         "primary": i == 0}
-                        for i, netname in enumerate(networks)]
+        if machine == "vm":
+            if not mac.startswith(plat.get("mac_prefix", "")) or \
+                    int(mac.split(":")[3], 16) > plat.get("max_fourth_octet", 0xFF):
+                _die(f"node {n['name']}: MAC {mac} is not accepted by {platform} (prefix "
+                     f"{plat.get('mac_prefix') or 'any'}, 4th octet <= {plat.get('max_fourth_octet', 0xFF):02x})")
+            for key in ("install_disk", "bmc", "protected"):
+                if key in n:
+                    _die(f"node {n['name']}: '{key}' is for machine: baremetal nodes")
+            node.update({
+                "install_disk": cl["install_disk"],
+                "cpus": n.get("cpus", role["cpus"]),
+                "memory_mb": n.get("memory_mb", role["memory_mb"]),
+                "disk_gb": n.get("disk_gb", role["disk_gb"]),
+                # Opt-in, for OpenShift Virtualization only: on the nodes that run workloads (workers, or masters
+                # when they are schedulable). Never on bootstrap.
+                "nested_virt": bool(n.get("nested_virt", role["nested_virt"]))
+                if n["role"] == "worker" or (n["role"] == "master" and sched) else False,
+            })
+            # Network names are the platform's own (vSphere port group, Nutanix subnet, Proxmox bridge, ...).
+            networks = [c[platform]["network"]] + list(n.get("extra_networks", role["extra_networks"]))
+            node["nics"] = [{"network": netname, "mac": _nic_mac(mac, i, plat.get("max_fourth_octet", 0xFF)),
+                             "primary": i == 0}
+                            for i, netname in enumerate(networks)]
+        else:
+            node.update(_baremetal_node(n, net))
         for key, val in (("name", node["name"]), ("ip", node["ip"])):
             if val in seen[key]:
                 _die(f"duplicate {key} {val}")
@@ -371,6 +470,9 @@ def cluster_model(raw, config_path):
             seen["mac"].add(nic["mac"])
         nodes.append(node)
     c["nodes"] = nodes
+    c["vm_nodes"] = [n for n in nodes if n["machine"] == "vm"]
+    c["bm_nodes"] = [n for n in nodes if n["machine"] == "baremetal"]
+    _baremetal_media(c)
 
     by_role = {r: [n for n in nodes if n["role"] == r] for r in ROLES}
     if len(by_role["bootstrap"]) != 1:
@@ -500,6 +602,9 @@ def _storage(c, nodes, net):
         for n in nodes:
             if n["role"] == "bootstrap" or (n["role"] == "master" and not c["cluster"]["masters_schedulable"]):
                 continue
+            if n["machine"] == "baremetal":
+                _die(f"storage network {sn['name']}: node {n['name']} is bare metal, whose extra NICs aren't "
+                     "modelled; use storage.portworx.san_type FC (no storage networks) for bare-metal workers")
             if not 0 < int(sn["nic"]) < len(n["nics"]):
                 _die(f"storage network {sn['name']}: node {n['name']} has no NIC {sn['nic']} "
                      f"(add roles.{n['role']}.extra_networks)")
@@ -518,7 +623,12 @@ def _storage(c, nodes, net):
     # MachineConfigPools of the nodes that run workloads (they get the multipath/udev MachineConfig).
     has_workers = any(n["role"] == "worker" for n in nodes)
     st["mc_roles"] = (["master"] if c["cluster"]["masters_schedulable"] else []) + (["worker"] if has_workers else [])
-    st["nodes"] = [n["name"] for n in nodes if n["storage"]]
+    # The nodes whose storage path the node phase sets up and checks: those with storage addresses, or with FC (no
+    # storage networks: the HBAs are the path) every node that runs workloads.
+    workload = [n["name"] for n in nodes if n["role"] == "worker"
+                or (n["role"] == "master" and c["cluster"]["masters_schedulable"])]
+    fc = st["portworx"]["san_type"] == "FC"
+    st["nodes"] = workload if fc else [n["name"] for n in nodes if n["storage"]]
 
     fa = st["flasharray"]
     # Realm mode (default): realm -> pod -> policy scoped to the realm -> role-less user; PX-CSI creates the node hosts

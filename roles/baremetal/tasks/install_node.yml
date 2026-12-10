@@ -1,0 +1,155 @@
+---
+# One named node: the gates (the config's first, before the BMC is even contacted), fresh discovery (GETs), then
+# eject our old image, insert the new one, boot once from the virtual CD, (re)start the server. The ISO installs
+# RHCOS on install_disk and reboots into it.
+- name: "{{ node.name }}: armed before"
+  ansible.builtin.stat:
+    path: "{{ cdir }}/nodes/{{ node.name }}/armed.json"
+  register: bm_armed
+
+- name: "{{ node.name }}: may be installed"
+  ansible.builtin.assert:
+    that: reasons | length == 0
+    fail_msg: "{{ node.name }} is not installed: {{ reasons | join('; ') }}"
+    quiet: true
+  vars:
+    reasons: >-
+      {{ (['it is protected (reads only)'] if node.protected else [])
+         + (['it is already a cluster Node (a joined worker is never re-armed)'] if node.name in bm_joined else [])
+         + (['it was armed before (' ~ bm_armed.stat.path ~ ') and the API does not answer to say it has not '
+             ~ 'joined: remove that file only if a reinstall is really meant']
+            if not bm_api_up and bm_armed.stat.exists else [])
+         + (['it has no ISO (--tags isos)'] if node.name not in bm_iso_urls | default({}) else []) }}
+
+- name: "{{ node.name }}: discover"
+  ansible.builtin.include_tasks: discover_node.yml
+
+- name: "{{ node.name }}: its virtual CD is free or holds our image"
+  ansible.builtin.assert:
+    that: not f.media.inserted or f.media.image.startswith(c.baremetal.media.url ~ '/')
+    fail_msg: >-
+      {{ node.name }} is not installed: its virtual CD holds another image ({{ f.media.image }}). Whoever mounted it
+      ejects it in the BMC; we never eject an image that isn't ours.
+    quiet: true
+  vars:
+    f: "{{ bm_facts[node.name] }}"
+
+- name: "{{ node.name }}: its ISO is served"
+  ansible.builtin.uri:
+    url: "{{ bm_iso_urls[node.name] }}"
+    method: HEAD
+    timeout: 10
+  check_mode: false
+  ignore_errors: "{{ ansible_check_mode }}"
+
+- name: "{{ node.name }}: what an install would do (--check)"
+  ansible.builtin.debug:
+    msg: >-
+      would {{ 'eject ' ~ f.media.image ~ ', ' if f.media.inserted else '' }}insert {{ bm_iso_urls[node.name] }},
+      boot once from Cd{{ (' (' ~ f.boot.mode ~ ')') if f.boot.mode else '' }},
+      {{ 'force-restart' if f.power == 'On' else 'power on' }} {{ f.manufacturer }} {{ f.model }} at
+      {{ node.bmc.address }}, wiping {{ node.install_disk }}
+  vars:
+    f: "{{ bm_facts[node.name] }}"
+  when: ansible_check_mode
+
+- name: "{{ node.name }}: power state before the install"
+  ansible.builtin.set_fact:
+    bm_power_before: "{{ bm_power_before | default({}) | combine({node.name: bm_facts[node.name].power}) }}"
+
+- name: "{{ node.name }}: Redfish actions"
+  when: not ansible_check_mode
+  vars:
+    f: "{{ bm_facts[node.name] }}"
+  module_defaults:
+    community.general.redfish_command:
+      baseuri: "{{ node.bmc.address }}"
+      username: "{{ bmc_user }}"
+      password: "{{ bmc_password }}"
+      validate_certs: "{{ not node.bmc.insecure }}"
+      timeout: 60
+  block:
+    - name: "{{ node.name }}: eject our previous image"
+      community.general.redfish_command:
+        category: "{{ f.media.category }}"
+        command: VirtualMediaEject
+        resource_id: "{{ f.media.resource_id }}"
+        virtual_media:
+          image_url: "{{ f.media.image }}"
+      when: f.media.inserted
+      register: rf_eject
+      failed_when: false
+      no_log: true
+
+    - name: "{{ node.name }}: eject our previous image succeeded"
+      ansible.builtin.assert:
+        that: rf_eject is skipped or not rf_eject.failed
+        fail_msg: "{{ node.name }}: eject our previous image failed: {{ rf_eject.msg | default('no message') }}"
+        quiet: true
+
+    - name: "{{ node.name }}: insert the ISO"
+      community.general.redfish_command:
+        category: "{{ f.media.category }}"
+        command: VirtualMediaInsert
+        resource_id: "{{ f.media.resource_id }}"
+        virtual_media:
+          image_url: "{{ bm_iso_urls[node.name] }}"
+          media_types: [CD, DVD]
+          inserted: true
+          write_protected: true
+          transfer_protocol_type: HTTP
+      register: rf_insert
+      failed_when: false
+      no_log: true
+
+    - name: "{{ node.name }}: insert the ISO succeeded"
+      ansible.builtin.assert:
+        that: rf_insert is skipped or not rf_insert.failed
+        fail_msg: "{{ node.name }}: insert the ISO failed: {{ rf_insert.msg | default('no message') }}"
+        quiet: true
+
+    - name: "{{ node.name }}: boot once from the virtual CD"
+      community.general.redfish_command:
+        category: Systems
+        command: SetOneTimeBoot
+        resource_id: "{{ f.system_id }}"
+        bootdevice: Cd
+        boot_override_mode: "{{ f.boot.mode if f.boot.mode in ['UEFI', 'Legacy'] else omit }}"
+      register: rf_boot
+      failed_when: false
+      no_log: true
+
+    - name: "{{ node.name }}: boot once from the virtual CD succeeded"
+      ansible.builtin.assert:
+        that: rf_boot is skipped or not rf_boot.failed
+        fail_msg: "{{ node.name }}: boot once from the virtual CD failed: {{ rf_boot.msg | default('no message') }}"
+        quiet: true
+
+    - name: "{{ node.name }}: {{ 'restart' if f.power == 'On' else 'power on' }}"
+      community.general.redfish_command:
+        category: Systems
+        command: "{{ 'PowerForceRestart' if f.power == 'On' else 'PowerOn' }}"
+        resource_id: "{{ f.system_id }}"
+      register: rf_power
+      failed_when: false
+      no_log: true
+
+    - name: "{{ node.name }}: power action succeeded"
+      ansible.builtin.assert:
+        that: not rf_power.failed
+        fail_msg: "{{ node.name }}: power action failed: {{ rf_power.msg | default('no message') }}"
+        quiet: true
+
+    - name: "{{ node.name }}: record the install"
+      ansible.builtin.copy:
+        content: "{{ {'image': bm_iso_urls[node.name], 'install_disk': node.install_disk,
+                      'armed_at': now(utc=true).isoformat()} | to_nice_json(indent=2) }}\n"
+        dest: "{{ cdir }}/nodes/{{ node.name }}/armed.json"
+        mode: "0600"
+
+    - name: "{{ node.name }}: installing"
+      ansible.builtin.debug:
+        msg: >-
+          {{ node.name }} boots {{ bm_iso_urls[node.name] }} and installs RHCOS on {{ node.install_disk }}. The ISO is
+          ejected as soon as its live system answers (it runs from RAM); the node joins through the workers phase
+          (two CSR rounds).

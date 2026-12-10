@@ -1,0 +1,20 @@
+[connection]
+id={{ node.name }}-nic0.{{ node.vlan }}
+type=vlan
+autoconnect=true
+
+[vlan]
+id={{ node.vlan }}
+parent={{ nic.mac | to_uuid }}
+
+[ipv4]
+method=manual
+address1={{ node.ip }}/{{ c.network.prefix }},{{ c.network.gateway }}
+dns={% for s in c.network.dns_servers %}{{ s }};{% endfor %}
+
+dns-search={% for s in c.network.dns_search %}{{ s }};{% endfor %}
+
+may-fail=false
+
+[ipv6]
+method=disabled

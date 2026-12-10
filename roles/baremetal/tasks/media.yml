@@ -1,0 +1,77 @@
+---
+# The ISO media server, on the media host (a play on media_hosts after isos.yml ran on localhost; c comes from
+# localhost): an nginx container serving the bare-metal nodes' ISOs read-only at baremetal.media.url, for the BMCs'
+# virtual media.
+#   -e media_state=absent   stop it and remove its directory (ISOs included)
+# Each ISO is published as <node>-<first 8 of its sha256>.iso: a rebuilt ISO gets a new URL, so a BMC never boots a
+# cached old one, and eject can tell our image from someone else's.
+- name: Media facts
+  ansible.builtin.set_fact:
+    media_dir: "{{ c.infra.base_dir | regex_replace('^~', ansible_facts.env.HOME) }}/{{ c.cluster.name }}/media"
+    media_files: "{{ hostvars['localhost'].bm_iso_files | default({}) }}"
+
+- name: Deploy the media server
+  when: media_state | default('present') == 'present'
+  block:
+    - name: Media directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: ["{{ media_dir }}", "{{ media_dir }}/iso"]
+
+    - name: Media compose project
+      ansible.builtin.template:
+        src: media-compose.yaml.j2
+        dest: "{{ media_dir }}/docker-compose.yaml"
+        mode: "0644"
+      register: media_compose
+
+    # copy compares checksums: an unchanged ISO isn't sent again.
+    - name: Node ISOs
+      ansible.builtin.copy:
+        src: "{{ hostvars['localhost'].cdir }}/iso/{{ item.key }}.iso"
+        dest: "{{ media_dir }}/iso/{{ item.value }}"
+        mode: "0644"
+      loop: "{{ media_files | dict2items }}"
+      loop_control:
+        label: "{{ item.value }}"
+
+    - name: Published ISOs
+      ansible.builtin.find:
+        paths: "{{ media_dir }}/iso"
+      register: media_published
+
+    - name: Remove superseded ISOs
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop: >-
+        {{ media_published.files | map(attribute='path')
+           | reject('in', media_files | dict2items | map(attribute='value') | map('regex_replace', '^', media_dir ~ '/iso/') | list) | list }}
+
+    - name: Media server is running
+      community.docker.docker_compose_v2:
+        project_src: "{{ media_dir }}"
+        state: present
+        recreate: "{{ 'always' if media_compose.changed else 'auto' }}"
+      when: not ansible_check_mode
+
+- name: Remove the media server
+  when: media_state | default('present') == 'absent'
+  block:
+    - name: Media compose project present
+      ansible.builtin.stat:
+        path: "{{ media_dir }}/docker-compose.yaml"
+      register: media_project
+
+    - name: Stop the media server
+      community.docker.docker_compose_v2:
+        project_src: "{{ media_dir }}"
+        state: absent
+      when: media_project.stat.exists and not ansible_check_mode
+
+    - name: Remove the media directory
+      ansible.builtin.file:
+        path: "{{ media_dir }}"
+        state: absent

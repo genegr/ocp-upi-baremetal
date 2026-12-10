@@ -20,4 +20,5 @@
     ansible_ssh_private_key_file: "{{ ssh_key }}"
     jb: "{{ jb }}"
     jumpbox_address: "{{ jumpbox_address }}"
+    jumpbox_static_addresses: "{{ jumpbox_static_addresses }}"
   changed_when: false
