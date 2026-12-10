@@ -4,8 +4,15 @@ variable "config_file" {
 }
 
 variable "ova_path" {
-  description = "Local path of the pinned OVA (image.url), already checked against image.sha256 by the caller."
+  description = "The pinned OVA (image.url), already checked against image.sha256 by the caller, as a path relative to this module (../../../.state/cache/<file>)."
   type        = string
+
+  # The VM's state keeps this path and the provider checks the file on every plan: an absolute path breaks every plan
+  # (destroy included) once the state moves from the workstation to the jump box, or from one jump box to another.
+  validation {
+    condition     = !startswith(var.ova_path, "/") && !can(regex("^[A-Za-z]:", var.ova_path))
+    error_message = "ova_path must be relative to the module directory (../../../.state/cache/<file>), not absolute."
+  }
 }
 
 variable "toolbox_pubkey_file" {

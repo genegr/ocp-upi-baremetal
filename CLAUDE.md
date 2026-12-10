@@ -49,9 +49,10 @@ pinned toolbox container on a Docker jump box. Human docs: `README.md`.
   backends, DNS records) are computed in the filter only. OpenTofu reads `.state/clusters/<name>/cluster.json`.
 - Shared CoreDNS (`infra.dns.mode: shared`) and AD DNS (`ad`, over WinRM) serve other environments: run
   `playbooks/infra.yml --check --diff` and get the user's explicit go-ahead before a real run.
-- `destroy.yml`, `storage.yml --tags teardown` and `jumpbox.yml -e jumpbox_state=absent` each need the user's explicit
-  consent every time. Never destroy the jump box the toolbox runs on (the role refuses), and never apply a jump box plan
-  that destroys anything (the scripts refuse): a jump box carries `.state/`, the vaults and often the HAProxy VIPs.
+- `destroy.yml`, `storage.yml --tags teardown`, `jumpbox.yml -e jumpbox_state=absent` and `tools/jumpbox.{ps1,sh}` with
+  `-Destroy`/`--destroy` each need the user's explicit consent every time. Never destroy the jump box the toolbox runs
+  on (the role and the scripts refuse), and never apply a create plan that destroys anything (the scripts refuse): a
+  jump box carries `.state/`, the vaults and often the HAProxy VIPs.
 - Long runs (full deploy, rolling updates, `storage.yml --tags nics|node`): background, output to `.state/<name>.log`,
   then `grep -E "fatal|PLAY RECAP" -A8` it.
 - Storage (`playbooks/storage.yml`) touches a shared FlashArray: only the cluster's own realm, pod, policy, user are

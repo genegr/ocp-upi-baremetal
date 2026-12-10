@@ -10,9 +10,13 @@ locals {
   vs = merge({ insecure = true, resource_pool = "", thin_disks = true }, local.raw.vsphere)
   vm = merge({ name = local.raw.name, cpus = 4, memory_mb = 16384, disk_gb = 100 }, try(local.raw.vm, {}))
 
-  mac       = lower(local.j.mac)
-  addresses = concat([local.j.ip], local.j.extra_ips)
-  subnet    = cidrhost("${local.j.ip}/${local.j.prefix}", 0)
+  # No ip: DHCP (a throwaway box; a real jump box needs a fixed address, it carries the VIPs and other projects name
+  # it). No mac: vSphere generates one. A static address needs the MAC: netplan matches the NIC by it.
+  dhcp      = try(local.raw.ip, null) == null
+  mac       = lower(try(local.raw.mac, ""))
+  addresses = concat(try([local.raw.ip], []), local.j.extra_ips)
+  gateway   = try(local.j.gateway, "")
+  subnet    = try(cidrhost("${local.j.ip}/${local.j.prefix}", 0), "")
   ssh_keys  = distinct(concat(local.j.ssh_authorized_keys, [trimspace(file(var.toolbox_pubkey_file))]))
   pool_id   = local.vs.resource_pool != "" ? data.vsphere_resource_pool.pool[0].id : data.vsphere_compute_cluster.cluster.resource_pool_id
 
@@ -21,11 +25,12 @@ locals {
     search_domain   = local.j.search_domain
     user            = local.j.user
     ssh_keys        = local.ssh_keys
+    dhcp            = local.dhcp
     mac             = local.mac
     addresses       = local.addresses
-    prefix          = local.j.prefix
-    gateway         = local.j.gateway
-    dns_servers     = local.j.dns_servers
+    prefix          = try(local.j.prefix, 0)
+    gateway         = local.gateway
+    dns_servers     = try(local.j.dns_servers, [])
     packages        = local.j.docker.packages
     suite           = local.j.docker.suite
     gpg_fingerprint = local.j.docker.gpg_fingerprint
@@ -38,10 +43,12 @@ locals {
   checks = {
     "name and hostname must be DNS labels" = alltrue([for v in [local.raw.name, local.j.hostname] :
     can(regex("^[a-z0-9]([-a-z0-9]*[a-z0-9])?$", v))])
-    "mac must be in vSphere's manual range 00:50:56:00:00:00-00:50:56:3f:ff:ff" = can(regex("^00:50:56:[0-3][0-9a-f]:[0-9a-f]{2}:[0-9a-f]{2}$", local.mac))
-    "ip, extra_ips and gateway must be in the same ip/prefix network" = alltrue([for a in concat(local.addresses, [local.j.gateway]) :
-    cidrhost("${a}/${local.j.prefix}", 0) == local.subnet])
-    "ip and extra_ips must be unique, and the gateway none of them" = length(distinct(local.addresses)) == length(local.addresses) && !contains(local.addresses, local.j.gateway)
+    "mac, if set, must be in vSphere's manual range 00:50:56:00:00:00-00:50:56:3f:ff:ff" = local.mac == "" || can(regex("^00:50:56:[0-3][0-9a-f]:[0-9a-f]{2}:[0-9a-f]{2}$", local.mac))
+    "a static ip needs mac, prefix, gateway and dns_servers"                             = local.dhcp || (local.mac != "" && local.subnet != "" && local.gateway != "" && length(try(local.j.dns_servers, [])) > 0)
+    "extra_ips need a static ip (no VIPs on a DHCP jump box)"                            = !local.dhcp || length(local.j.extra_ips) == 0
+    "ip, extra_ips and gateway must be in the same ip/prefix network" = local.dhcp || alltrue([for a in concat(local.addresses, [local.gateway]) :
+    try(cidrhost("${a}/${local.j.prefix}", 0), "") == local.subnet])
+    "ip and extra_ips must be unique, and the gateway none of them" = length(distinct(local.addresses)) == length(local.addresses) && !contains(local.addresses, local.gateway)
     "image.sha256 must be 64 hex digits and image.url an .ova"      = can(regex("^[0-9a-f]{64}$", lower(local.j.image.sha256))) && endswith(local.j.image.url, ".ova")
     "every docker.packages entry needs a pinned version"            = length(local.j.docker.packages) > 0 && alltrue([for v in values(local.j.docker.packages) : v != ""])
     "vm.cpus, vm.memory_mb and vm.disk_gb must be positive"         = local.vm.cpus > 0 && local.vm.memory_mb > 0 && local.vm.disk_gb > 0
@@ -110,15 +117,16 @@ resource "vsphere_virtual_machine" "jumpbox" {
   num_cpus  = local.vm.cpus
   memory    = local.vm.memory_mb
 
-  # Cloud-init does the work; nothing to wait for here (the callers wait for SSH and cloud-init).
-  wait_for_guest_net_timeout = 0
+  # Cloud-init does the work; the callers wait for SSH and cloud-init. With DHCP the address is known only once the
+  # guest reports it (VMware Tools): wait for it, it is the jumpbox output's ip.
+  wait_for_guest_net_timeout = local.dhcp ? 20 : 0
   wait_for_guest_ip_timeout  = 0
 
   network_interface {
     network_id     = data.vsphere_network.net.id
     adapter_type   = "vmxnet3"
-    use_static_mac = true
-    mac_address    = local.mac
+    use_static_mac = local.mac != ""
+    mac_address    = local.mac != "" ? local.mac : null
   }
 
   # The OVA's disk, grown to vm.disk_gb (cloud-init grows the filesystem on first boot).
@@ -148,8 +156,10 @@ resource "vsphere_virtual_machine" "jumpbox" {
   }
 
   # Cloud-init runs once: a later edit of the config or the template must never replace a working jump box.
-  # Rebuild = destroy + create (playbooks/jumpbox.yml -e jumpbox_state=absent, from another jump box).
+  # Rebuild = destroy + create (tools/jumpbox.{ps1,sh} --destroy from the workstation, never from the box itself).
+  # The OVA's disk reads back io_share_count 1000 (shares level normal) against the default 0: an in-place update on
+  # every plan, even right after one.
   lifecycle {
-    ignore_changes = [vapp, ovf_deploy, host_system_id]
+    ignore_changes = [vapp, ovf_deploy, host_system_id, disk[0].io_share_count]
   }
 }

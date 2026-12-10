@@ -4,7 +4,7 @@
 - name: Addresses answer ping
   # No module sends ICMP; ping is a sanctioned command (read-only, changed_when: false).
   ansible.builtin.command: ping -c1 -W1 {{ item }}
-  loop: "{{ [jb.ip] + jb.extra_ips }}"
+  loop: "{{ jumpbox_static_addresses }}"
   register: jumpbox_ping
   changed_when: false
   failed_when: false
@@ -20,17 +20,20 @@
     taken: "{{ jumpbox_ping.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'eq', 0) | map(attribute='item') | list }}"
   when: jumpbox_state == 'present'
 
-# The toolbox runs with host networking, so the controller's addresses are the Docker host's own.
+# The toolbox runs with host networking, so the controller's addresses and hostname are the Docker host's own (the
+# hostname too: a DHCP box's recorded address may be stale).
 - name: Never destroy the jump box this runs on
   ansible.builtin.assert:
-    that: jb.ip not in ansible_facts.all_ipv4_addresses | default([])
-    fail_msg: "{{ jb.ip }} is an address of this host: destroy jump box {{ jb.name }} from another jump box"
+    that:
+      - jumpbox_address not in ansible_facts.all_ipv4_addresses | default([])
+      - jb.hostname != ansible_facts.hostname | default('')
+    fail_msg: "{{ jb.hostname }} ({{ jumpbox_address }}) is this host: destroy jump box {{ jb.name }} from its workstation (tools/jumpbox.{ps1,sh} --destroy)"
     quiet: true
   when: jumpbox_state == 'absent'
 
 - name: Type the jump box name to destroy it
   ansible.builtin.pause:
-    prompt: "Type '{{ jb.name }}' to destroy jump box VM {{ jb.vm.name }} ({{ jb.ip }})"
+    prompt: "Type '{{ jb.name }}' to destroy jump box VM {{ jb.vm.name }} ({{ jumpbox_address | default('no address', true) }})"
   register: typed
   when: jumpbox_state == 'absent' and confirm is not defined
 

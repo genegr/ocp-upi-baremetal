@@ -14,6 +14,9 @@ ssh_authorized_keys: []           # public keys only; the toolbox key .state/ssh
 
 # Static addressing on the primary NIC, matched by MAC, so the guest's NIC name never matters and NICs added later
 # are never configured by cloud-init. vSphere manual MAC range: 00:50:56:00:00:00-00:50:56:3f:ff:ff.
+# DHCP instead (e.g. a throwaway box): leave out ip, prefix, extra_ips, gateway and dns_servers; mac becomes
+# optional (vSphere generates one). The address the guest gets is the module's output and the scripts' target.
+# A jump box that other configs name (infra.host, the HAProxy VIPs, rhoso's jumpbox.config) needs a static ip.
 mac: "00:50:56:00:00:20"
 ip: 192.0.2.20
 prefix: 24

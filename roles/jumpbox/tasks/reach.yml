@@ -1,16 +1,23 @@
 ---
 # The box answers SSH; register it for the check play (playbooks/jumpbox.yml).
-- name: SSH answers on {{ jb.ip }}
+- name: The jump box has an address
+  ansible.builtin.assert:
+    that: jumpbox_address | length > 0
+    fail_msg: "No address for jump box {{ jb.name }}: not deployed, or (DHCP) the guest reported none yet (run the vm tag)"
+    quiet: true
+
+- name: SSH answers on {{ jumpbox_address }}
   ansible.builtin.wait_for:
-    host: "{{ jb.ip }}"
+    host: "{{ jumpbox_address }}"
     port: 22
     timeout: "{{ jumpbox_boot_timeout }}"
 
 - name: Register the jump box
   ansible.builtin.add_host:
     name: jumpbox_host
-    ansible_host: "{{ jb.ip }}"
+    ansible_host: "{{ jumpbox_address }}"
     ansible_user: "{{ jb.user }}"
     ansible_ssh_private_key_file: "{{ ssh_key }}"
     jb: "{{ jb }}"
+    jumpbox_address: "{{ jumpbox_address }}"
   changed_when: false

@@ -7,7 +7,8 @@
 #   ansible-playbook playbooks/jumpbox.yml -e jumpbox=<name> -e jumpbox_state=absent [-e confirm=<name>]
 #                                                                             destroy (asks for the name; never the
 #                                                                             box this runs on)
-# A rebuild is a destroy then a create, from another jump box (cloud-init runs only on first boot).
+# A box never destroys itself: usually its workstation does (tools/jumpbox.{ps1,sh} --destroy, which take the state
+# back from the box). A rebuild is a destroy then a create (cloud-init runs only on first boot).
 - name: Jump box
   hosts: localhost
   gather_facts: true   # the controller's addresses: never destroy the box this runs on

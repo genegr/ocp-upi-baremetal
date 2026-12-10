@@ -91,10 +91,12 @@ and `roles/jumpbox` in the toolbox afterwards. It must:
   `toolbox_pubkey_file`, plus the credentials as `TF_VAR_*`;
 - be the only reader of the config: apply its defaults, check it in a precondition before any platform lookup, and
   render the cloud-init (`user-data.yaml.tftpl`) itself, because the scripts have no template engine;
-- create one VM from the image with the static `mac`, sized from `vm`, the user-data attached, then power it on;
+- create one VM from the image with the static `mac` (or a generated one when the config has none), sized from `vm`,
+  the user-data attached, then power it on; with no `ip`, DHCP (cloud-init's own first-boot network config), and wait
+  until the guest reports its address;
 - `ignore_changes` whatever carries the first-boot data, since cloud-init runs once and an edit must never replace a
   running jump box;
-- output `jumpbox` (`name`, `ip`, `user`, `fqdn`, `uuid`) and `user_data`.
+- output `jumpbox` (`name`, `ip` (the reported one with DHCP), `dhcp`, `user`, `fqdn`, `uuid`) and `user_data`.
 
 Its state is `.state/jumpboxes/<name>/terraform.tfstate` (empty `backend "local" {}`).
 

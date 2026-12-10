@@ -50,6 +50,7 @@
     # The same cache name as the bootstrap scripts: <release dir>-<file>.
     jumpbox_ova: "{{ state_root }}/cache/{{ jb.image.url.split('/')[-2] }}-{{ jb.image.url | basename }}"
 
+# Also in check mode: the plan needs the OVA (image.yml downloads it in check mode too) and its cache directory.
 - name: State directories
   ansible.builtin.file:
     path: "{{ item }}"
@@ -59,6 +60,7 @@
     - "{{ jdir }}"
     - "{{ state_root }}/cache"
     - "{{ ssh_key | dirname }}"
+  check_mode: false
 
 # The same key and comment as the tools role and the bootstrap scripts: the toolbox's identity everywhere.
 - name: Toolbox SSH key
@@ -79,9 +81,12 @@
   when: vault_file.stat.exists
   no_log: true
 
-# A jump box is ours when this state holds it: only then may its addresses already answer.
+# A jump box is ours when this state holds it: only then may its addresses already answer. Its address: the
+# configured ip, or (DHCP) the one the module's output last recorded; vm.yml refreshes it after an apply.
 - name: OpenTofu state
   ansible.builtin.set_fact:
     jumpbox_deployed: "{{ tofu_state.resources | default([]) | selectattr('mode', 'eq', 'managed') | list | length > 0 }}"
+    jumpbox_static_addresses: "{{ ([jb.ip] if jb.ip is defined else []) + jb.extra_ips }}"
+    jumpbox_address: "{{ jb.ip | default(tofu_state.outputs.jumpbox.value.ip | default('', true)) }}"
   vars:
     tofu_state: "{{ lookup('ansible.builtin.file', jdir ~ '/terraform.tfstate', errors='ignore') | default('{}', true) | from_json }}"

@@ -12,7 +12,8 @@
   vars:
     tofu_inputs:
       config_file: "{{ jumpbox_config_file }}"
-      ova_path: "{{ jumpbox_ova }}"
+      # Relative to the module: the state keeps it, and it must resolve wherever the state goes.
+      ova_path: "../../../.state/cache/{{ jumpbox_ova | basename }}"
       toolbox_pubkey_file: "{{ ssh_key }}.pub"
   check_mode: false
 
@@ -27,3 +28,8 @@
     variables_files: ["{{ jdir }}/tofu.tfvars.json"]
   environment: "{{ platform_env | combine({'TF_DATA_DIR': jdir ~ '/.terraform'}) }}"
   register: jumpbox_tofu
+
+- name: The jump box's address (DHCP - the one the guest reported)
+  ansible.builtin.set_fact:
+    jumpbox_address: "{{ jumpbox_tofu.outputs.jumpbox.value.ip }}"
+  when: jumpbox_state == 'present' and not ansible_check_mode and jumpbox_tofu.outputs.jumpbox is defined

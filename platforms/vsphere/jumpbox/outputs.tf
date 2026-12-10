@@ -3,7 +3,8 @@ output "jumpbox" {
   value = {
     name = local.vm.name
     uuid = vsphere_virtual_machine.jumpbox.uuid
-    ip   = local.j.ip
+    ip   = local.dhcp ? vsphere_virtual_machine.jumpbox.default_ip_address : local.j.ip
+    dhcp = local.dhcp
     user = local.j.user
     fqdn = "${local.j.hostname}.${local.j.search_domain}"
   }

@@ -45,7 +45,8 @@ The toolbox image (`docker/`) pins everything:
 
 The jump box is a Linux VM on vSphere with Docker and nothing else. It's created from your workstation, Windows or
 Linux, before any toolbox exists. Each jump box is described by `jumpboxes/<name>.yaml`, which is gitignored: copy
-`jumpboxes/example.yaml` and fill in the address, MAC, VIPs, DNS, vSphere placement and pins. Then run:
+`jumpboxes/example.yaml` and fill in the address, MAC, VIPs, DNS, vSphere placement and pins (a throwaway box can
+use DHCP instead: no address, no VIPs, and vSphere picks the MAC). Then run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\jumpbox.ps1 -Name <name>      # Windows: PowerShell, OpenSSH, tar.exe
@@ -59,15 +60,20 @@ The script:
 2. creates the toolbox SSH key;
 3. asks for the vCenter credentials, which stay in the process environment;
 4. plans `platforms/vsphere/jumpbox` and applies after you type `yes` (it refuses a plan that destroys anything);
-5. waits for cloud-init: a static IP plus the VIPs, Docker Engine pinned and held;
+5. waits for cloud-init: a static IP plus the VIPs (or the DHCP address the guest reports), Docker Engine pinned
+   and held;
 6. copies the repository, the SSH key and the jump box's OpenTofu state to `~/ocp-upi` on the box, creates
    `.state/vault-pass` and builds the toolbox.
 
-`-PlanOnly` / `--plan-only` stops after the plan. Afterwards the jump box manages itself: its toolbox runs
-`playbooks/jumpbox.yml -e jumpbox=<name>` against the same state (`--tags check` checks it, `-e jumpbox_state=absent`
-destroys it, never from itself). The workstation's state copy is renamed `terraform.tfstate.handed-over`, so the script
-won't apply it again. A rebuild is a destroy and a create, run from another jump box, because cloud-init only runs on
-first boot.
+`-PlanOnly` / `--plan-only` stops after the plan; `-AutoApprove` / `--auto-approve` applies without asking
+(still never a plan that destroys anything). Afterwards the jump box manages itself: its toolbox runs
+`playbooks/jumpbox.yml -e jumpbox=<name>` against the same state (`--tags check` checks it). The workstation's
+state copy is renamed `terraform.tfstate.handed-over`, so the script won't apply it again.
+
+A jump box can't destroy itself: its workstation does, with `-Destroy` / `--destroy`. The script takes the current
+state back from the box (the handed-over copy only if the box doesn't answer), shows the destroy plan and applies it
+only after you type the jump box's name (`-ConfirmName` / `--confirm <name>` for a run without the prompt). It
+refuses on the box itself. A rebuild is a destroy and a create, because cloud-init only runs on first boot.
 
 ## Set up the jump box
 
