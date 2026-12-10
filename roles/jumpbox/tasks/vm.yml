@@ -1,0 +1,35 @@
+---
+# The platform's jump box module, one state per jump box (.state/jumpboxes/<name>/terraform.tfstate). Secrets reach
+# the provider as TF_VAR_* via `environment`, never as -var. The plan fails on an invalid config (the module checks it).
+- name: Platform credentials
+  ansible.builtin.include_tasks: "{{ platform_dir }}/tasks/credentials.yml"
+
+- name: OpenTofu inputs
+  ansible.builtin.copy:
+    content: "{{ tofu_inputs | to_nice_json(indent=2) }}\n"
+    dest: "{{ jdir }}/tofu.tfvars.json"
+    mode: "0600"
+  vars:
+    tofu_inputs:
+      config_file: "{{ jumpbox_config_file }}"
+      # Relative to the module: the state keeps it, and it must resolve wherever the state goes.
+      ova_path: "../../../.state/cache/{{ jumpbox_ova | basename }}"
+      toolbox_pubkey_file: "{{ ssh_key }}.pub"
+  check_mode: false
+
+- name: OpenTofu {{ 'plan' if ansible_check_mode else ('destroy' if jumpbox_state == 'absent' else 'apply') }}
+  community.general.terraform:
+    project_path: "{{ jumpbox_module }}"
+    binary_path: "{{ tofu_binary }}"
+    state: "{{ jumpbox_state }}"
+    force_init: true
+    backend_config:
+      path: "{{ jdir }}/terraform.tfstate"
+    variables_files: ["{{ jdir }}/tofu.tfvars.json"]
+  environment: "{{ platform_env | combine({'TF_DATA_DIR': jdir ~ '/.terraform'}) }}"
+  register: jumpbox_tofu
+
+- name: The jump box's address (DHCP - the one the guest reported)
+  ansible.builtin.set_fact:
+    jumpbox_address: "{{ jumpbox_tofu.outputs.jumpbox.value.ip }}"
+  when: jumpbox_state == 'present' and not ansible_check_mode and jumpbox_tofu.outputs.jumpbox is defined

@@ -1,0 +1,35 @@
+---
+# A Docker jump box (jumpboxes/<name>.yaml) managed from the toolbox: the same OpenTofu module
+# (platforms/<platform>/jumpbox) and state (.state/jumpboxes/<name>/) the bootstrap scripts tools/jumpbox.{ps1,sh}
+# used and handed over. The module validates the config and renders the cloud-init; this role only feeds it.
+# Phases as tags: image, preflight, vm, check (play 2 of playbooks/jumpbox.yml). Check mode = OpenTofu plan only.
+- name: Jump box config
+  ansible.builtin.include_tasks:
+    file: model.yml
+    apply: {tags: [always]}
+  tags: [always]
+
+- name: Image
+  ansible.builtin.include_tasks:
+    file: image.yml
+    apply: {tags: [image]}
+  tags: [image]
+
+- name: Preflight
+  ansible.builtin.include_tasks:
+    file: preflight.yml
+    apply: {tags: [preflight]}
+  tags: [preflight]
+
+- name: VM
+  ansible.builtin.include_tasks:
+    file: vm.yml
+    apply: {tags: [vm]}
+  tags: [vm]
+
+- name: Reach the jump box
+  ansible.builtin.include_tasks:
+    file: reach.yml
+    apply: {tags: [check]}
+  tags: [check]
+  when: jumpbox_state == 'present' and not ansible_check_mode

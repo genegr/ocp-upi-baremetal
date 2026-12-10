@@ -1,0 +1,45 @@
+---
+# Before creating: none of the box's addresses is taken by something this state doesn't own (e.g. a jump box made
+# by hand). Before destroying: never the box this toolbox runs on, and the name typed back.
+- name: Addresses answer ping
+  # No module sends ICMP; ping is a sanctioned command (read-only, changed_when: false).
+  ansible.builtin.command: ping -c1 -W1 {{ item }}
+  loop: "{{ jumpbox_static_addresses }}"
+  register: jumpbox_ping
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: jumpbox_state == 'present' and not jumpbox_deployed
+
+- name: The addresses are free
+  ansible.builtin.assert:
+    that: taken | length == 0
+    fail_msg: "{{ taken | join(', ') }} already answer ping, and jump box {{ jb.name }} is not deployed: pick free addresses"
+    quiet: true
+  vars:
+    taken: "{{ jumpbox_ping.results | default([]) | selectattr('rc', 'defined') | selectattr('rc', 'eq', 0) | map(attribute='item') | list }}"
+  when: jumpbox_state == 'present'
+
+# The toolbox runs with host networking, so the controller's addresses and hostname are the Docker host's own (the
+# hostname too: a DHCP box's recorded address may be stale).
+- name: Never destroy the jump box this runs on
+  ansible.builtin.assert:
+    that:
+      - jumpbox_address not in ansible_facts.all_ipv4_addresses | default([])
+      - jb.hostname != ansible_facts.hostname | default('')
+    fail_msg: "{{ jb.hostname }} ({{ jumpbox_address }}) is this host: destroy jump box {{ jb.name }} from its workstation (tools/jumpbox.{ps1,sh} --destroy)"
+    quiet: true
+  when: jumpbox_state == 'absent'
+
+- name: Type the jump box name to destroy it
+  ansible.builtin.pause:
+    prompt: "Type '{{ jb.name }}' to destroy jump box VM {{ jb.vm.name }} ({{ jumpbox_address | default('no address', true) }})"
+  register: typed
+  when: jumpbox_state == 'absent' and confirm is not defined
+
+- name: The name matches
+  ansible.builtin.assert:
+    that: (confirm | default(typed.user_input | default(''))) == jb.name
+    fail_msg: aborted
+    quiet: true
+  when: jumpbox_state == 'absent'

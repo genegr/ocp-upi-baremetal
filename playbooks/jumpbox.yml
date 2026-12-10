@@ -1,0 +1,26 @@
+---
+# A Docker jump box (jumpboxes/<name>.yaml), from the toolbox. The first jump box is created from a workstation by
+# tools/jumpbox.ps1 (Windows) or tools/jumpbox.sh (Linux), which hand their OpenTofu state over to it; this playbook
+# then uses the same module (platforms/<platform>/jumpbox) and state (.state/jumpboxes/<name>/):
+#   ansible-playbook playbooks/jumpbox.yml -e jumpbox=<name>                  create or converge (--check = plan)
+#   ansible-playbook playbooks/jumpbox.yml -e jumpbox=<name> --tags check     only check the running box
+#   ansible-playbook playbooks/jumpbox.yml -e jumpbox=<name> -e jumpbox_state=absent [-e confirm=<name>]
+#                                                                             destroy (asks for the name; never the
+#                                                                             box this runs on)
+# A box never destroys itself: usually its workstation does (tools/jumpbox.{ps1,sh} --destroy, which take the state
+# back from the box). A rebuild is a destroy then a create (cloud-init runs only on first boot).
+- name: Jump box
+  hosts: localhost
+  gather_facts: true   # the controller's addresses: never destroy the box this runs on
+  roles:
+    - jumpbox
+
+- name: Check the jump box
+  hosts: jumpbox_host
+  gather_facts: false
+  tags: [check]
+  tasks:
+    - name: Cloud-init, Docker, addresses
+      ansible.builtin.include_role:
+        name: jumpbox
+        tasks_from: check.yml

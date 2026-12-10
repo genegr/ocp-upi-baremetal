@@ -1,0 +1,87 @@
+#cloud-config
+# Jump box first boot (Ubuntu cloud-image OVA), rendered by main.tf into the OVA's "user-data" vApp property.
+# Docker Engine with Compose v2 and buildx is the only software installed: every other tool lives in the toolbox.
+# Static addressing: the primary NIC is matched by MAC (the VM's static MAC), so the guest NIC name never matters and
+# NICs added later are never configured by this file. DHCP (no ip in the config): cloud-init's own first-boot network
+# config, DHCP on the one NIC, matched by the MAC it finds. Cloud-init runs once: later config edits don't reach an
+# existing box.
+hostname: ${hostname}
+fqdn: ${hostname}.${search_domain}
+manage_etc_hosts: true
+
+# Created before the users (and before the docker package, whose postinst reuses it).
+groups:
+  - docker
+
+users:
+  - name: ${user}
+    groups: [sudo, docker]
+    shell: /bin/bash
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    lock_passwd: true
+    ssh_authorized_keys:
+%{ for key in ssh_keys ~}
+      - ${key}
+%{ endfor ~}
+
+ssh_pwauth: false
+
+write_files:
+%{ if !dhcp ~}
+  # Static addressing. The extra IPs are the HAProxy VIPs of a cluster when this box is its infra host (infra.host).
+  - path: /etc/netplan/50-static.yaml
+    permissions: "0600"
+    content: |
+      network:
+        version: 2
+        ethernets:
+          mgmt:
+            match:
+              macaddress: "${mac}"
+            dhcp4: false
+            dhcp6: false
+            addresses:
+%{ for a in addresses ~}
+              - ${a}/${prefix}
+%{ endfor ~}
+            routes:
+              - to: default
+                via: ${gateway}
+            nameservers:
+              addresses: [${join(", ", dns_servers)}]
+              search: [${search_domain}]
+%{ endif ~}
+  # After the first boot's network config: NICs added later stay unconfigured.
+  - path: /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg
+    content: |
+      network: {config: disabled}
+  - path: /etc/apt/preferences.d/docker-pin
+    content: |
+%{ for pkg, ver in packages ~}
+      Package: ${pkg}
+      Pin: version ${ver}
+      Pin-Priority: 1001
+
+%{ endfor ~}
+
+apt:
+  sources:
+    docker.list:
+      source: "deb [arch=amd64 signed-by=$KEY_FILE] https://download.docker.com/linux/ubuntu ${suite} stable"
+      keyid: ${gpg_fingerprint}
+
+package_update: true
+packages:
+%{ for pkg, ver in packages ~}
+  - [${pkg}, "${ver}"]
+%{ endfor ~}
+  - open-vm-tools
+  - chrony
+
+runcmd:
+%{ if !dhcp ~}
+  - [rm, -f, /etc/netplan/50-cloud-init.yaml]
+  - [netplan, apply]
+%{ endif ~}
+  - [systemctl, enable, --now, docker.service]
+  - [apt-mark, hold, ${join(", ", keys(packages))}]

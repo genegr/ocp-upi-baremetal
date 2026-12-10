@@ -23,6 +23,7 @@ deployment is not that yes). "if" rows run only when the config enables them.
 
 | # | Step | How | Time | Gate |
 |---|------|-----|------|------|
+| 0 | Jump box (if none yet) | `ocp-upi-jumpbox`: `tools/jumpbox.ps1` / `tools/jumpbox.sh` from the workstation (creates the VM, builds the toolbox, so step 1 is done) | 20-30 min | vCenter apply |
 | 1 | Toolbox image | `docker buildx bake -f compose.yaml --allow=network.host toolbox` on the jump box (CLAUDE.md "Docker DNS": host networking, lab DNS can sit in docker0's 172.17.0.0/16); only if `docker/` changed or no image | 5-10 min | - |
 | 2 | DNS + HAProxy | `ocp-upi-infra`: `infra.yml` (also `deploy.yml --tags infra`) | 1 min | shared CoreDNS / AD DNS |
 | 3 | Install | `ocp-upi-deploy`: `deploy.yml` (tools, preflight, ignition, isos, vms, bootstrap, workers, complete) | ~45 min | - |
