@@ -1,7 +1,8 @@
 # CLAUDE.md
 
 OpenShift UPI "bare metal" on VMs: OpenTofu creates VMs on a virtualization platform, each VM boots a self-installing
-RHCOS ISO carrying its static IP and ignition, then it's the plain bare-metal flow. Ansible drives every phase from a
+RHCOS ISO carrying its static IP and ignition, then it's the plain bare-metal flow. Workers can also be physical servers
+(`machine: baremetal`), booting the same kind of ISO over Redfish virtual media. Ansible drives every phase from a
 pinned toolbox container on a Docker jump box. Human docs: `README.md`.
 
 ## Hard rules
@@ -12,7 +13,8 @@ pinned toolbox container on a Docker jump box. Human docs: `README.md`.
   only the pinned OpenTofu (`tools/bootstrap.env`, same release as the Dockerfile) and the OVA, into `.state/`.
 - **No shell scripts**: Ansible modules or OpenTofu resources. Sanctioned `command` uses, each with `creates:` or
   `changed_when: false`:
-  - `openshift-install` (ignition, stream metadata), `coreos-installer iso customize`: no module exists;
+  - `openshift-install` (ignition, stream metadata), `coreos-installer iso customize` and its read-back
+    `iso network extract` (bare-metal ISOs): no module exists;
   - `ping` in preflight (no module sends ICMP);
   - `playbooks/tools/oc.yml`, a human convenience;
   - `govc` in the migration roles, only for what no module manages: `sso.user.ls/create` (vCenter SSO users; the
@@ -53,6 +55,10 @@ pinned toolbox container on a Docker jump box. Human docs: `README.md`.
   `-Destroy`/`--destroy` each need the user's explicit consent every time. Never destroy the jump box the toolbox runs
   on (the role and the scripts refuse), and never apply a create plan that destroys anything (the scripts refuse): a
   jump box carries `.state/`, the vaults and often the HAProxy VIPs.
+- A bare-metal install (`-e '{"bm_install": [...]}'`: the `baremetal` phase or `baremetal.yml --tags install`) wipes
+  each named server's `install_disk`: the user names every server in a reply, every time. Never change a
+  `protected: true` server. Never rerun after a rejected BMC login (the account locks). BMC credentials only in the
+  vault.
 - Long runs (full deploy, rolling updates, `storage.yml --tags nics|node`): background, output to `.state/<name>.log`,
   then `grep -E "fatal|PLAY RECAP" -A8` it.
 - Storage (`playbooks/storage.yml`) touches a shared FlashArray: only the cluster's own realm, pod, policy, user are
@@ -64,13 +70,14 @@ Often dictated (`/voice`): short, no flags or file names, misheard words.
 - **Map**: "O C P", "open shift", "the cluster" → this repo. "rose so", "row so", "R H O S O", "OpenStack", "the cloud" →
   sibling RHOSO checkout `../rhoso` (own CLAUDE.md and skills; read them from there if not loaded). "port works", "PX" →
   Portworx. "flash array", "the array", "Pure" → FlashArray. "jump box" → `SYNC_HOST`; "new / rebuild the jump box" →
-  skill `ocp-upi-jumpbox`.
+  skill `ocp-upi-jumpbox`. "physical nodes", "the servers", "iDRAC", "I L O", "B M C", "red fish" → skill
+  `ocp-upi-baremetal`.
 - **Entry points**: "deploy / rebuild / continue the cluster", "where are we" → skill `ocp-upi-full`. "is it up?" →
   `ocp-upi-status`. OpenStack or "the whole lab" → `../rhoso/.claude/skills/rhoso-lab/SKILL.md`.
 - **Target**: one non-example `clusters/*.yaml` → use it, say its name in the first line. Several → ask.
 - **Gates stay gates**: a dictated "deploy it" covers the steps, never consent. Shared DNS, the FlashArray, `destroy.yml`,
-  storage teardown need a yes in a reply to the shown plan. "Clean up", "reset", "wipe", "start over" may be destructive:
-  say what would be deleted and ask. Ask too when a name, host or number reads garbled.
+  storage teardown, a bare-metal install need a yes in a reply to the shown plan. "Clean up", "reset", "wipe", "start
+  over" may be destructive: say what would be deleted and ask. Ask too when a name, host or number reads garbled.
 - **Replies**: one-line plan first (steps, time, where it stops for a yes), then a line per finished step, then a few
   plain sentences, no tables.
 
@@ -86,12 +93,13 @@ Often dictated (`/voice`): short, no flags or file names, misheard words.
 compose.yaml, docker/    toolbox image (Fedora 44: coreos-installer, OpenTofu, govc, Helm, ansible-core + collections,
                          everpure.flasharray/flashblade)
 ansible.cfg, inventory/  localhost; infra host added at run time (cluster_model)
-playbooks/               deploy (tags = phases), infra, users, rolling_update, storage (tags = phases; teardown only with
-                         --tags teardown), addons, migration (tags array, vsphere, mtv), backup, status, destroy, tools/oc,
-                         jumpbox (a jump box VM from the toolbox, after the bootstrap)
+playbooks/               deploy (tags = phases), baremetal (tags = steps), infra, users, rolling_update, storage (tags =
+                         phases; teardown only with --tags teardown), addons, migration (tags array, vsphere, mtv),
+                         backup, status, destroy, tools/oc, jumpbox (a jump box VM from the toolbox, after the bootstrap)
 roles/                   one per phase; vms reused by bootstrap, install_complete, rolling_update, destroy;
                          olm_operator installs one pinned OLM operator (Manual approval); storage_ifaces reads the
                          storage NICs' names from the running nodes (for storage_node, portworx)
+                         baremetal: Redfish discover/media/install/eject of machine: baremetal workers
 plugins/filter|modules   filters cluster_model, htpasswd, k8s; modules ocp_csr_approve, purefa_realm_admin,
                          purefa_resource_access, purefa_volume_info (why: Hard rules)
 platforms/<name>/        OpenTofu module + tasks/{credentials,preflight,post_apply,vm_state,console}.yml;
@@ -99,8 +107,8 @@ platforms/<name>/        OpenTofu module + tasks/{credentials,preflight,post_app
 jumpboxes/               <name>.yaml (gitignored), example.yaml
 tools/                   sync.sh; jumpbox.ps1 / jumpbox.sh (bootstrap from a workstation), bootstrap.env (their pins)
 clusters/                <name>.yaml, <name>.htpasswd.yml, vault.yml (gitignored), examples
-.state/                  vault-pass, ssh/, cache/, bin/<release>/, clusters/<name>/ (state, install, iso, nodes),
-                         jumpboxes/<name>/ (OpenTofu state, inputs)
+.state/                  vault-pass, ssh/, cache/, bin/<release>/, clusters/<name>/ (state, install, iso, nodes; bare
+                         metal: nodes/<n>/bmc.json, armed.json), jumpboxes/<name>/ (OpenTofu state, inputs)
 ```
 
 ## Known gotchas (verified)
@@ -205,9 +213,26 @@ clusters/                <name>.yaml, <name>.htpasswd.yml, vault.yml (gitignored
   `backup_location.backup_location_info.status.status`, `cluster.clusterInfo.status.status`. S3 locations have no
   "skip TLS verify" (`disable_ssl` = plain http); RHCOS's curl `--aws-sigv4` fails with SignatureDoesNotMatch on
   FlashBlade: test S3 keys with the AWS CLI (`AWS_REQUEST_CHECKSUM_CALCULATION=when_required`).
+- **Physical workers (verified in the former ocp-bm-install lab, Dell iDRAC 9):**
+  - **Bare Metal Operator:** not usable when the BMCs sit on a management network. BMO serves its images from a master
+    on the cluster VLAN (`https://<master>:6183/...`); every host failed "Unable to locate the ISO or IMG image file".
+    The ISO goes from an nginx on the media host instead, over a management-side address.
+  - **Trunk switch ports:** the ISO needs an ethernet parent keyfile (no IP, `uuid` from the MAC) plus a VLAN keyfile
+    carrying the address (`network.vlan`). A plain static keyfile still puts the address up, so "it has an IP" proves
+    nothing. A port's tagging shows in a VLAN sub-interface's RX counter (`ip link add link <nic> name vl<id> type vlan
+    id <id>`, then `ip -s link`), from the live console.
+  - **Reinstall loop:** a self-installing ISO reinstalls on every boot from it. The one-time boot override is used up
+    by the first boot, so the media must come out once the install is written (eject only; don't also restart a host
+    that is already rebooting). ocp-bm-install re-armed the CD boot on every run, and its eject (empty `image_url`)
+    did nothing. Here bare-metal ISOs carry `coreos.liveiso.fromram` (verified in the RHCOS 9.6 live initramfs: the
+    rootfs is copied to RAM, the ISO unmounted), and the install step ejects as soon as the live system answers on 22.
+  - **Remediation:** use `fence_redfish`. `fence_idrac` is IPMI-based and rejects `--ssl-insecure`. Use each node's own
+    password: ocp-bm-install's template used one node's password for every node.
+  - **Lockout:** iDRAC locks an account after repeated failed logins. Stop at the first rejection, never try variants.
 
 ## Skills
-`.claude/skills/`: `ocp-upi-full` (end-to-end runbook, the entry point), `ocp-upi-jumpbox`, `ocp-upi-deploy`, `ocp-upi-infra`,
-`ocp-upi-status`, `ocp-upi-storage`, `ocp-upi-migration`, `ocp-upi-migration-demo`, `ocp-upi-teardown`. To also load the RHOSO skills and
+`.claude/skills/`: `ocp-upi-full` (end-to-end runbook, the entry point), `ocp-upi-jumpbox`, `ocp-upi-deploy`,
+`ocp-upi-infra`, `ocp-upi-baremetal`, `ocp-upi-status`, `ocp-upi-storage`, `ocp-upi-migration`, `ocp-upi-migration-demo`,
+`ocp-upi-teardown`. To also load the RHOSO skills and
 CLAUDE.md: `CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 claude --add-dir ../rhoso` (or `/add-dir ../rhoso`). A
 `permissions.additionalDirectories` setting grants file access only, loads no skills.

@@ -1,0 +1,27 @@
+---
+# Every published ISO answers at its URL with the size of the local ISO (localhost, after media.yml). Checked from
+# the toolbox: the BMCs need the same route to baremetal.media.address, which only they can prove (install).
+- name: Local ISO sizes
+  ansible.builtin.stat:
+    path: "{{ cdir }}/iso/{{ item.key }}.iso"
+    get_checksum: false
+  loop: "{{ bm_iso_urls | default({}) | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: media_local
+
+- name: The media server serves each ISO
+  ansible.builtin.uri:
+    url: "{{ item.item.value }}"
+    method: HEAD
+    timeout: 10
+  loop: "{{ media_local.results }}"
+  loop_control:
+    label: "{{ item.item.value }}"
+  register: media_head
+  check_mode: false
+  failed_when: >-
+    media_head.status | default(0) != 200
+    or (media_head.content_length | default(0) | int) != item.stat.size
+  # A --check run doesn't start the server: report, don't fail.
+  ignore_errors: "{{ ansible_check_mode }}"

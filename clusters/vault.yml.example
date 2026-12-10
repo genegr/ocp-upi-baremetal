@@ -12,3 +12,7 @@ vault_pull_secret: '{"auths": {"cloud.openshift.com": {"auth": "CHANGE_ME", "ema
 # Optional, for playbooks/storage.yml: API token of a FlashArray array admin. Used only to create the cluster's realm,
 # pod, policy and realm user; Portworx gets the realm user's own token.
 # vault_flasharray_api_token: "CHANGE_ME"
+# Only with machine: baremetal nodes: their BMCs' Redfish account (a node's bmc.user_var / password_var can name other
+# variables, for servers whose passwords differ). BMCs lock an account after a few failed logins: keep these right.
+# vault_bmc_user: "CHANGE_ME"
+# vault_bmc_password: "CHANGE_ME"

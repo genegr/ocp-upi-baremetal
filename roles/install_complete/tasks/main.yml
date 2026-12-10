@@ -29,6 +29,13 @@
   vars:
     vms_flags: {attach_iso: false}
 
+# Bare-metal workers: our ISO out of their virtual CDs once they have joined (else a boot from it reinstalls them).
+- name: Eject the install ISOs from bare-metal workers
+  ansible.builtin.include_role:
+    name: baremetal
+    tasks_from: eject
+  when: c.bm_nodes | length > 0
+
 - name: Copy the kubeconfig (cluster.kubeconfig_copy)
   ansible.builtin.copy:
     src: "{{ kubeconfig }}"

@@ -30,16 +30,21 @@
          recursive=true) }}
   register: node_ign_file
 
+# VMs: one keyfile per NIC (the port group tags any VLAN). A bare-metal node on a trunk port (network.vlan): an
+# ethernet parent with no address (its uuid derived from the MAC) plus a VLAN connection on it carrying the address.
 - name: "{{ node.name }}: network keyfiles"
   ansible.builtin.template:
-    src: "{{ 'nic-static' if nic.primary else 'nic-disabled' }}.nmconnection.j2"
-    dest: "{{ cdir }}/nodes/{{ node.name }}/{{ node.name }}-nic{{ index }}.nmconnection"
+    src: "{{ nic.template | default('nic-static' if nic.primary else 'nic-disabled') }}.nmconnection.j2"
+    dest: "{{ cdir }}/nodes/{{ node.name }}/{{ nic.id | default(node.name ~ '-nic' ~ index) }}.nmconnection"
     mode: "0600"
-  loop: "{{ node.nics }}"
+  loop: >-
+    {{ [node.nics[0] | combine({'template': 'nic-parent', 'id': node.name ~ '-nic0'}),
+        node.nics[0] | combine({'template': 'nic-vlan', 'id': node.name ~ '-nic0.' ~ node.vlan})]
+       if node.vlan | default(none) else node.nics }}
   loop_control:
     loop_var: nic
     index_var: index
-    label: "nic{{ index }} {{ nic.mac }}"
+    label: "{{ nic.id | default('nic' ~ index) }} {{ nic.mac }}"
   register: keyfiles
 
 - name: "{{ node.name }}: previous ISO checksum"
@@ -52,7 +57,12 @@
 # deleted; the .sha256 file is the record that it was built.
 - name: "{{ node.name }}: ISO inputs digest"
   ansible.builtin.set_fact:
-    iso_inputs_digest: "{{ ([node_ign_file.checksum] + keyfiles.results | map(attribute='checksum') | list) | join(',') | hash('sha256') }}"
+    # A bare-metal node's install disk and live kernel arguments are inputs too (VMs share cluster.install_disk;
+    # left out so their recorded digests stay valid).
+    iso_inputs_digest: >-
+      {{ ([node_ign_file.checksum] + keyfiles.results | map(attribute='checksum') | list
+          + ([node.install_disk] + bm_live_kargs if node.machine | default('vm') == 'baremetal' else []))
+         | join(',') | hash('sha256') }}
     iso_inputs_recorded: "{{ lookup('ansible.builtin.file', cdir ~ '/iso/' ~ node.name ~ '.iso.inputs', errors='ignore') | default('', true) | trim }}"
 
 # ISOs built before digests were recorded: take the current inputs as theirs (no rebuild).
@@ -83,9 +93,11 @@
       ansible.builtin.command:
         argv: >-
           {{ ['coreos-installer', 'iso', 'customize',
-              '--dest-device', c.cluster.install_disk,
+              '--dest-device', node.install_disk | default(c.cluster.install_disk),
               '--dest-ignition', cdir ~ '/nodes/' ~ node.name ~ '/' ~ node.name ~ '.ign']
              + (keyfiles.results | map(attribute='dest') | map('regex_replace', '^', '--network-keyfile=') | list)
+             + (bm_live_kargs | map('regex_replace', '^', '--live-karg-append=') | list
+                if node.machine | default('vm') == 'baremetal' else [])
              + ['-o', cdir ~ '/iso/' ~ node.name ~ '.iso', cdir ~ '/rhcos-live.iso'] }}
         creates: "{{ cdir }}/iso/{{ node.name }}.iso"
 
@@ -106,3 +118,48 @@
       loop_control:
         label: "{{ item.ext }}"
       when: iso_stat.stat.exists
+
+# A bare-metal node can't be fixed by hand once it boots on the wrong network (no console here): before its ISO is
+# served, read the keyfiles and the live kernel arguments back out of the ISO: the address, the VLAN, the parent link
+# and coreos.liveiso.fromram (the early eject depends on it). Read-only (coreos-installer has no module).
+- name: "{{ node.name }}: ISO present"
+  ansible.builtin.stat:
+    path: "{{ cdir }}/iso/{{ node.name }}.iso"
+    get_checksum: false
+  register: bm_iso
+  when: node.machine | default('vm') == 'baremetal'
+
+- name: "{{ node.name }}: read the network keyfiles back from the ISO"
+  ansible.builtin.command:
+    argv: [coreos-installer, iso, network, extract, "{{ cdir }}/iso/{{ node.name }}.iso"]
+  register: bm_iso_net
+  changed_when: false
+  check_mode: false
+  when: node.machine | default('vm') == 'baremetal' and bm_iso.stat.exists
+
+- name: "{{ node.name }}: read the live kernel arguments back from the ISO"
+  ansible.builtin.command:
+    argv: [coreos-installer, iso, kargs, show, "{{ cdir }}/iso/{{ node.name }}.iso"]
+  register: bm_iso_kargs
+  changed_when: false
+  check_mode: false
+  when: node.machine | default('vm') == 'baremetal' and bm_iso.stat.exists
+
+- name: "{{ node.name }}: the ISO carries the node's network and live kernel arguments"
+  ansible.builtin.assert:
+    that: missing | length == 0
+    fail_msg: >-
+      {{ node.name }}.iso lacks {{ missing | join(', ') }}
+      (to rebuild it: remove .state/clusters/{{ c.cluster.name }}/iso/{{ node.name }}.iso.sha256, then
+      --tags isos -e iso_nodes=[{{ node.name }}])
+    quiet: true
+  vars:
+    expected: >-
+      {{ ['mac-address=' ~ node.nics[0].mac,
+          'address1=' ~ node.ip ~ '/' ~ c.network.prefix ~ ',' ~ c.network.gateway]
+         + (['type=vlan', 'id=' ~ node.vlan, 'parent=' ~ (node.nics[0].mac | to_uuid),
+             'uuid=' ~ (node.nics[0].mac | to_uuid)] if node.vlan | default(none) else []) }}
+    missing: >-
+      {{ expected | reject('in', bm_iso_net.stdout) | list
+         + bm_live_kargs | reject('in', bm_iso_kargs.stdout.split()) | list }}
+  when: node.machine | default('vm') == 'baremetal' and bm_iso.stat.exists

@@ -32,6 +32,8 @@ network:                              # machine network; every node gets a stati
   # dns_search: [example.com]         # default: base_domain
   api_vip: 192.0.2.3                  # api + api-int -> HAProxy (6443, 22623)
   ingress_vip: 192.0.2.4              # *.apps -> HAProxy (80, 443)
+  # vlan: 120                         # bare-metal nodes on trunk ports: their ISO tags the machine network with this
+                                      # VLAN (parent + VLAN keyfiles). VMs are unaffected: their port group tags.
 
 # Each node's MAC is fixed so its network keyfile can match it. The platform may restrict MACs: vSphere only
 # accepts its manual range 00:50:56:00:00:00-00:50:56:3f:ff:ff (the cluster_model filter checks it).
@@ -47,6 +49,19 @@ nodes:
   # Compact 3-node cluster: drop the workers. The masters then also run routers and apps, so size them for both
   # (e.g. roles.master: {cpus: 16, memory_mb: 32768}). The bootstrap VM is still needed during the install only.
   # any role key can be overridden per node, e.g. {name: worker3, ..., memory_mb: 65536, nested_virt: true}
+  # Physical workers (opt-in): machine: baremetal, installed from the same kind of ISO over Redfish virtual media
+  # (playbooks/baremetal.yml, deploy.yml phase baremetal; see "Physical workers" in README.md). Workers only. mac is
+  # the server's own NIC on the machine network (any vendor range; discover lists them); install_disk is required,
+  # a stable path, and it is WIPED (discover lists the drives). Credentials stay in the vault: bmc.user_var /
+  # password_var name its variables (default vault_bmc_user / vault_bmc_password). protected: true = reads only.
+  # - name: worker3
+  #   role: worker
+  #   machine: baremetal
+  #   ip: 192.0.2.57
+  #   mac: "00:00:5e:00:53:01"
+  #   install_disk: /dev/disk/by-path/pci-0000:3b:00.0-scsi-0:2:0:0
+  #   bmc: {address: 198.51.100.57}    # Redfish over https; insecure: true (default) skips its certificate check
+  #   # protected: false
 
 roles:                                # per-role sizing; any key can also be overridden per node
   bootstrap: {cpus: 4, memory_mb: 16384, disk_gb: 120}
@@ -116,6 +131,16 @@ infra:
     # stats_port: 9000
     # image: haproxy:3.2
     # replace_compose_dir: ~/containers/haproxy-old  # one-time cutover: stop this compose project first
+
+# Only with machine: baremetal nodes: the nginx container that serves their ISOs to the BMCs (Redfish virtual media
+# fetches the image over HTTP). It runs on a Docker host the BMCs can reach: by default the infra host.
+# baremetal:
+#   media:
+#     address: 192.0.2.2              # required: the media host's address the BMCs reach (e.g. a jump box's
+#                                     #   management-side NIC); ISOs at http://<address>:<port>/<node>-<sha8>.iso
+#     # host: ""                      # SSH target (default infra.host); user: "" (default infra.user)
+#     # port: 8089                    # clear of HAProxy's 80/443/6443/22623 and its stats port
+#     # image: docker.io/library/nginx:<version>-alpine@sha256:...   # pinned by digest (default in the filter)
 
 # Users: OpenShift's HTPasswd identity provider, set up at the end of the install (and by playbooks/users.yml
 # whenever the user list changes). Users, passwords and roles live in a separate gitignored list

@@ -1,0 +1,31 @@
+---
+# Take our ISO out of bare-metal nodes' virtual CDs and clear a boot override still pending on Cd: a server left with
+# the install ISO inserted can reinstall itself when it boots from it. The install step already ejects as soon as the
+# live system answers; this is the safety net, run by the complete phase or alone (baremetal.yml --tags eject).
+# Nodes: those that are cluster Nodes, plus any named with -e '{"bm_eject": [...]}' (e.g. one that never joined).
+# Never protected nodes; an image that isn't ours is left alone.
+- name: Cluster Nodes
+  kubernetes.core.k8s_info:
+    kind: Node
+  register: bm_cluster_eject
+  failed_when: bm_cluster_eject.failed | default(false) and bm_eject is not defined
+
+- name: bm_eject names bare-metal nodes
+  ansible.builtin.assert:
+    that: bm_eject | default([]) | difference(c.bm_nodes | map(attribute='name')) | length == 0
+    fail_msg: "bm_eject must list machine: baremetal nodes (got {{ bm_eject }})"
+    quiet: true
+
+- name: Eject from each node
+  ansible.builtin.include_tasks: eject_node.yml
+  loop: >-
+    {{ c.bm_nodes | rejectattr('protected')
+       | selectattr('name', 'in', joined + bm_eject | default([])) | list }}
+  vars:
+    joined: >-
+      {{ c.bm_nodes | selectattr('hostname', 'in', bm_cluster_eject.resources | default([])
+                                 | map(attribute='metadata.name') | list)
+         | map(attribute='name') | list }}
+  loop_control:
+    loop_var: node
+    label: "{{ node.name }}"

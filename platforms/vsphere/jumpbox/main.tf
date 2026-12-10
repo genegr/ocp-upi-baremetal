@@ -15,10 +15,14 @@ locals {
   dhcp      = try(local.raw.ip, null) == null
   mac       = lower(try(local.raw.mac, ""))
   addresses = concat(try([local.raw.ip], []), local.j.extra_ips)
-  gateway   = try(local.j.gateway, "")
-  subnet    = try(cidrhost("${local.j.ip}/${local.j.prefix}", 0), "")
-  ssh_keys  = distinct(concat(local.j.ssh_authorized_keys, [trimspace(file(var.toolbox_pubkey_file))]))
-  pool_id   = local.vs.resource_pool != "" ? data.vsphere_resource_pool.pool[0].id : data.vsphere_compute_cluster.cluster.resource_pool_id
+  # Opt-in extra NICs (e.g. a leg on a cluster VLAN the primary network can't reach), static only: matched by MAC, no
+  # gateway (the default route stays on the primary NIC).
+  extra_nics    = [for n in try(local.raw.extra_nics, []) : merge({ extra_ips = [] }, n, { mac = lower(try(n.mac, "")) })]
+  all_addresses = concat(local.addresses, flatten([for n in local.extra_nics : concat([try(n.ip, "")], n.extra_ips)]))
+  gateway       = try(local.j.gateway, "")
+  subnet        = try(cidrhost("${local.j.ip}/${local.j.prefix}", 0), "")
+  ssh_keys      = distinct(concat(local.j.ssh_authorized_keys, [trimspace(file(var.toolbox_pubkey_file))]))
+  pool_id       = local.vs.resource_pool != "" ? data.vsphere_resource_pool.pool[0].id : data.vsphere_compute_cluster.cluster.resource_pool_id
 
   user_data = templatefile("${path.module}/user-data.yaml.tftpl", {
     hostname        = local.j.hostname
@@ -31,6 +35,7 @@ locals {
     prefix          = try(local.j.prefix, 0)
     gateway         = local.gateway
     dns_servers     = try(local.j.dns_servers, [])
+    extra_nics      = [for n in local.extra_nics : { mac = n.mac, prefix = try(n.prefix, 0), addresses = concat([try(n.ip, "")], n.extra_ips) }]
     packages        = local.j.docker.packages
     suite           = local.j.docker.suite
     gpg_fingerprint = local.j.docker.gpg_fingerprint
@@ -48,10 +53,15 @@ locals {
     "extra_ips need a static ip (no VIPs on a DHCP jump box)"                            = !local.dhcp || length(local.j.extra_ips) == 0
     "ip, extra_ips and gateway must be in the same ip/prefix network" = local.dhcp || alltrue([for a in concat(local.addresses, [local.gateway]) :
     try(cidrhost("${a}/${local.j.prefix}", 0), "") == local.subnet])
-    "ip and extra_ips must be unique, and the gateway none of them" = length(distinct(local.addresses)) == length(local.addresses) && !contains(local.addresses, local.gateway)
+    "ip and extra_ips must be unique, and the gateway none of them" = length(distinct(local.all_addresses)) == length(local.all_addresses) && !contains(local.all_addresses, local.gateway)
     "image.sha256 must be 64 hex digits and image.url an .ova"      = can(regex("^[0-9a-f]{64}$", lower(local.j.image.sha256))) && endswith(local.j.image.url, ".ova")
     "every docker.packages entry needs a pinned version"            = length(local.j.docker.packages) > 0 && alltrue([for v in values(local.j.docker.packages) : v != ""])
     "vm.cpus, vm.memory_mb and vm.disk_gb must be positive"         = local.vm.cpus > 0 && local.vm.memory_mb > 0 && local.vm.disk_gb > 0
+    "extra_nics need a static primary ip"                           = !local.dhcp || length(local.extra_nics) == 0
+    "every extra_nics entry needs network, a mac in vSphere's manual range (unique), ip and prefix, its addresses in ip/prefix" = alltrue([for n in local.extra_nics :
+      try(n.network, "") != "" && can(regex("^00:50:56:[0-3][0-9a-f]:[0-9a-f]{2}:[0-9a-f]{2}$", n.mac)) && n.mac != local.mac &&
+      alltrue([for a in concat([try(n.ip, "")], n.extra_ips) : try(cidrhost("${a}/${n.prefix}", 0), "") == try(cidrhost("${n.ip}/${n.prefix}", 0), "-")])
+    ]) && length(distinct([for n in local.extra_nics : n.mac])) == length(local.extra_nics)
   }
 }
 
@@ -93,6 +103,12 @@ data "vsphere_network" "net" {
   datacenter_id = data.vsphere_datacenter.dc.id
 }
 
+data "vsphere_network" "extra" {
+  for_each      = toset([for n in local.extra_nics : n.network])
+  name          = each.value
+  datacenter_id = data.vsphere_datacenter.dc.id
+}
+
 data "vsphere_ovf_vm_template" "ova" {
   name              = local.vm.name
   disk_provisioning = local.vs.thin_disks ? "thin" : "thick"
@@ -127,6 +143,16 @@ resource "vsphere_virtual_machine" "jumpbox" {
     adapter_type   = "vmxnet3"
     use_static_mac = local.mac != ""
     mac_address    = local.mac != "" ? local.mac : null
+  }
+
+  dynamic "network_interface" {
+    for_each = local.extra_nics
+    content {
+      network_id     = data.vsphere_network.extra[network_interface.value.network].id
+      adapter_type   = "vmxnet3"
+      use_static_mac = true
+      mac_address    = network_interface.value.mac
+    }
   }
 
   # The OVA's disk, grown to vm.disk_gb (cloud-init grows the filesystem on first boot).

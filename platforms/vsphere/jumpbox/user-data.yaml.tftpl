@@ -50,6 +50,18 @@ write_files:
             nameservers:
               addresses: [${join(", ", dns_servers)}]
               search: [${search_domain}]
+%{ for i, nic in extra_nics ~}
+          # extra_nics[${i}]: addresses only, no gateway (the default route stays on the primary NIC).
+          extra${i}:
+            match:
+              macaddress: "${nic.mac}"
+            dhcp4: false
+            dhcp6: false
+            addresses:
+%{ for a in nic.addresses ~}
+              - ${a}/${nic.prefix}
+%{ endfor ~}
+%{ endfor ~}
 %{ endif ~}
   # After the first boot's network config: NICs added later stay unconfigured.
   - path: /etc/cloud/cloud.cfg.d/99-disable-network-config.cfg

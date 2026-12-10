@@ -108,7 +108,7 @@ function Get-Config([string]$Expr) {
 $Platform = Get-Config 'CFG.platform'
 $User = Get-Config 'try(CFG.user, "ocpadmin")'
 # The static addresses (none with DHCP).
-$Addresses = @(Get-Config 'concat(try([CFG.ip], []), try(CFG.extra_ips, []))')
+$Addresses = @(Get-Config 'concat(try([CFG.ip], []), try(CFG.extra_ips, []), flatten([for n in try(CFG.extra_nics, []) : concat([n.ip], try(n.extra_ips, []))]))')
 $ImageUrl = Get-Config 'CFG.image.url'
 # The provider checks the OVA on every plan of an existing VM, a destroy included.
 $Ova = Join-Path $State ("cache\" + ($ImageUrl -split '/')[-2] + '-' + ($ImageUrl -split '/')[-1])

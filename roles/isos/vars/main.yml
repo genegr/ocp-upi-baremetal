@@ -1,0 +1,5 @@
+---
+# Bare-metal ISOs only: the live system copies its rootfs into RAM and lets go of the ISO. The install media can then
+# be ejected while RHCOS installs; roles/baremetal ejects it as soon as the live system answers. The reboot after the
+# install can't boot the ISO again, whatever the server's boot order.
+bm_live_kargs: [coreos.liveiso.fromram]

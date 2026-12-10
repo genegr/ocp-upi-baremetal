@@ -1,5 +1,5 @@
 ---
-# Read-only health report: DNS, HAProxy pools, VMs, cluster. Ends with HEALTHY or fails listing every FAIL.
+# Read-only health report: DNS, HAProxy pools, VMs, bare-metal servers, cluster. Ends with HEALTHY or fails listing every FAIL.
 - name: Start the report
   ansible.builtin.set_fact:
     status_ok: []
@@ -85,9 +85,37 @@
          ~ ' (rolling_update.yml applies it)'] if vm and vm.nested != item.nested_virt else []) }}
   vars:
     vm: "{{ vm_state[item.name] | default(false) }}"
-  loop: "{{ c.nodes }}"
+  loop: "{{ c.vm_nodes }}"
   loop_control:
     label: "{{ item.name }}"
+
+# --- Bare-metal servers (read-only Redfish GETs; nothing recorded) -------------------------------------------
+- name: Bare-metal BMCs
+  when: c.bm_nodes | length > 0
+  block:
+    - name: Discover the BMCs
+      ansible.builtin.include_role:
+        name: baremetal
+        tasks_from: discover
+      vars:
+        bm_record: false
+
+    - name: Record bare-metal servers
+      ansible.builtin.set_fact:
+        status_ok: "{{ status_ok + [item.name ~ ' (bare metal) powered ' ~ f.power] }}"
+        status_fail: "{{ status_fail + ([item.name ~ ' (bare metal) is powered off'] if f.power != 'On' else []) }}"
+        status_warn: >-
+          {{ status_warn + ([item.name ~ ' still has ' ~ f.media.image ~ ' in its virtual CD (baremetal.yml --tags eject)']
+             if f.media.inserted and f.media.image.startswith(c.baremetal.media.url ~ '/') else []) }}
+      vars:
+        f: "{{ bm_facts[item.name] }}"
+      loop: "{{ c.bm_nodes }}"
+      loop_control:
+        label: "{{ item.name }}"
+  rescue:
+    - name: Record the failed discovery
+      ansible.builtin.set_fact:
+        status_fail: "{{ status_fail + ['bare-metal BMC discovery failed: ' ~ ansible_failed_result.msg | default('see above')] }}"
 
 # --- Cluster -------------------------------------------------------------------------------------------------
 - name: Cluster objects

@@ -179,6 +179,92 @@ rejects("storage: subnet_aware_login is a bool", bad, "subnet_aware_login must b
 bad = copy.deepcopy(ic); bad["storage"]["portworx"]["san_type"] = "NVMEOF-TCP"
 rejects("storage: the iSCSI options need san_type ISCSI", bad, "need storage.portworx.san_type ISCSI")
 
+# --- bare-metal workers -------------------------------------------------------------------------------------------
+# MACs from RFC 7042's documentation range (00:00:5e:00:53:xx): outside vSphere's, as a real server's NIC.
+bm = copy.deepcopy(base)
+bm["network"]["vlan"] = 120
+bm["baremetal"] = {"media": {"address": "192.0.2.3"}}
+bm["nodes"][5] = {"name": "worker1", "role": "worker", "ip": "192.0.2.55", "mac": "00:00:5E:00:53:01",
+                  "machine": "baremetal", "install_disk": "/dev/disk/by-path/pci-0000:3b:00.0-scsi-0:2:0:0",
+                  "bmc": {"address": "198.51.100.11"}}
+bm["nodes"][6] = {"name": "worker2", "role": "worker", "ip": "192.0.2.56", "mac": "00:00:5e:00:53:02",
+                  "machine": "baremetal", "install_disk": "/dev/disk/by-id/wwn-0x5000c500a0000001",
+                  "bmc": {"address": "bmc-w2.example.com", "password_var": "vault_bmc_password_w2"}, "protected": True}
+cbm = cluster_model(bm, EXAMPLE)
+w1 = next(n for n in cbm["nodes"] if n["name"] == "worker1")
+w2 = next(n for n in cbm["nodes"] if n["name"] == "worker2")
+check("baremetal: machines split into vm_nodes / bm_nodes",
+      ([n["name"] for n in cbm["vm_nodes"]], [n["name"] for n in cbm["bm_nodes"]])
+      == (["bootstrap", "master0", "master1", "master2", "worker0"], ["worker1", "worker2"]))
+check("baremetal: machine defaults to vm, VMs keep the cluster install disk",
+      all(n["machine"] == "vm" and n["install_disk"] == "/dev/sda" for n in cbm["vm_nodes"]))
+check("baremetal: a real NIC's MAC (outside vSphere's range), lower-cased, one NIC",
+      w1["nics"] == [{"network": "", "mac": "00:00:5e:00:53:01", "primary": True}])
+check("baremetal: per-node install disk, VLAN from the machine network",
+      (w1["install_disk"], w1["vlan"]) == ("/dev/disk/by-path/pci-0000:3b:00.0-scsi-0:2:0:0", 120))
+check("baremetal: BMC credential variables default to vault_bmc_user / vault_bmc_password, insecure",
+      w1["bmc"] == {"address": "198.51.100.11", "insecure": True,
+                    "user_var": "vault_bmc_user", "password_var": "vault_bmc_password"})
+check("baremetal: per-node password variable, protected flag",
+      (w2["bmc"]["password_var"], w2["protected"], w1["protected"]) == ("vault_bmc_password_w2", True, False))
+check("baremetal: no VM sizing on a physical node", "cpus" not in w1 and "disk_gb" not in w1)
+check("baremetal: LB ingress and DNS records cover every worker",
+      [b["name"] for b in cbm["lb"]["ingress"]] == ["worker0", "worker1", "worker2"]
+      and {"name": "worker2", "ip": "192.0.2.56"} in cbm["dns_records"])
+check("baremetal: media server defaults (infra host, port 8089, nginx by digest, URL)",
+      (cbm["baremetal"]["media"]["host"], cbm["baremetal"]["media"]["url"],
+       "@sha256:" in cbm["baremetal"]["media"]["image"]) == ("192.0.2.2", "http://192.0.2.3:8089", True))
+check("baremetal: none by default", (c["bm_nodes"], len(c["vm_nodes"])) == ([], len(c["nodes"])))
+check("baremetal: no media checks without bare-metal nodes", c["baremetal"]["media"]["address"] == "")
+bad = copy.deepcopy(base); bad["nodes"][1]["mac"] = "00:00:5e:00:53:01"
+rejects("baremetal: a real NIC's MAC is still refused on a VM", bad, "is not accepted by vsphere")
+bad = copy.deepcopy(bm); bad["nodes"][1].update(machine="baremetal", install_disk="/dev/sda", bmc={"address": "x"})
+rejects("baremetal: masters stay VMs", bad, "only workers can be machine: baremetal")
+bad = copy.deepcopy(bm); del bad["nodes"][5]["install_disk"]
+rejects("baremetal: install_disk required", bad, "install_disk is required")
+bad = copy.deepcopy(bm); bad["nodes"][5]["install_disk"] = "sda"
+rejects("baremetal: install_disk is a device path", bad, "install_disk is required")
+bad = copy.deepcopy(bm); bad["nodes"][5]["bmc"] = {}
+rejects("baremetal: bmc address required", bad, "bmc.address")
+bad = copy.deepcopy(bm); bad["nodes"][5]["bmc"]["password"] = "calvin"
+rejects("baremetal: no credentials in the config", bad, "unknown bmc keys")
+bad = copy.deepcopy(bm); bad["nodes"][5]["bmc"]["password_var"] = "bmc_password"
+rejects("baremetal: password_var names a vault variable", bad, "must name a vault variable")
+bad = copy.deepcopy(bm); bad["nodes"][5]["protected"] = "yes"
+rejects("baremetal: protected is a bool", bad, "protected must be true or false")
+bad = copy.deepcopy(bm); bad["nodes"][5]["cpus"] = 64
+rejects("baremetal: no VM sizing keys", bad, "'cpus' is for VMs")
+bad = copy.deepcopy(base); bad["nodes"][4]["install_disk"] = "/dev/sdb"
+rejects("baremetal: install_disk per node is for bare metal", bad, "is for machine: baremetal")
+bad = copy.deepcopy(bm); bad["nodes"][5]["machine"] = "metal"
+rejects("baremetal: unknown machine kind", bad, "machine must be one of")
+bad = copy.deepcopy(bm); bad["network"]["vlan"] = 5000
+rejects("baremetal: VLAN id range", bad, "network.vlan must be a VLAN id")
+bad = copy.deepcopy(bm); del bad["baremetal"]
+rejects("baremetal: media address required", bad, "baremetal.media.address")
+bad = copy.deepcopy(bm); bad["baremetal"]["media"]["port"] = 443
+rejects("baremetal: media port clear of HAProxy", bad, "must be a free TCP port")
+bad = copy.deepcopy(bm); bad["baremetal"]["media"]["image"] = "nginx:latest"
+rejects("baremetal: media image pinned by digest", bad, "pinned by digest")
+bad = copy.deepcopy(bm); bad["infra"]["enabled"] = False; del bad["infra"]["host"]
+rejects("baremetal: a media host is needed", bad, "baremetal.media.host")
+bad = copy.deepcopy(bm); bad["nodes"][6]["mac"] = bad["nodes"][5]["mac"]
+rejects("baremetal: duplicate MAC", bad, "duplicate MAC")
+# FC: no storage networks, the HBAs are the path; the node phase covers every workload node.
+fc = copy.deepcopy(bm)
+fc["storage"] = {"flasharray": {"endpoint": "192.0.2.200"}, "portworx": {"enabled": True, "san_type": "FC"}}
+cfc = cluster_model(fc, EXAMPLE)["storage"]
+check("storage FC: every worker is a storage node, transport fc, no storage addresses",
+      (cfc["nodes"], cfc["transport"], cfc["mc_roles"]) == (["worker0", "worker1", "worker2"], "fc", ["worker"]))
+fcc = copy.deepcopy(compact)
+fcc["storage"] = {"flasharray": {"endpoint": "192.0.2.200"}, "portworx": {"enabled": True, "san_type": "FC"}}
+check("storage FC: compact cluster, the masters are the storage nodes",
+      cluster_model(fcc, EXAMPLE)["storage"]["nodes"] == ["master0", "master1", "master2"])
+bad = copy.deepcopy(bm); bad["roles"]["worker"]["extra_networks"] = ["Storage A"]
+bad["storage"] = {"networks": [{"name": "iscsi-a", "nic": 1, "cidr": "198.51.100.0/24"}],
+                  "flasharray": {"endpoint": "192.0.2.200"}, "portworx": {"enabled": True, "san_type": "ISCSI"}}
+rejects("storage: no storage networks on bare-metal workers", bad, "is bare metal")
+
 # --- addons -------------------------------------------------------------------------------------------------------
 ad = copy.deepcopy(base)
 ad["addons"] = [{"name": "cnv", "package": "kubevirt-hyperconverged", "channel": "stable", "csv": "kubevirt-hyperconverged-operator.v4.22.0",

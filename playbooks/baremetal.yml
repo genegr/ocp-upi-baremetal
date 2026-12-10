@@ -1,0 +1,86 @@
+---
+# Physical workers (nodes with machine: baremetal), installed from their self-installing ISOs over Redfish virtual
+# media. Tags = steps:
+#   discover   read-only Redfish (GET only), safe on protected servers; writes nodes/<node>/bmc.json
+#   media      the nginx media server on the media host, then a HEAD check of every ISO URL
+#   install    WIPES install_disk: only the nodes named with -e '{"bm_install": ["<node>", ...]}'; never protected
+#              nodes, never nodes that are already cluster Nodes. Without bm_install it only lists who is waiting.
+#   eject      take our ISO out of the joined nodes' virtual CDs (the complete phase runs it too)
+#   ansible-playbook playbooks/baremetal.yml -e cluster=<name> [--tags <step,...>] [--check]
+#   -e media_state=absent --tags media   remove the media server
+# No tags: discover, media, install. The ISOs come from deploy.yml --tags isos.
+- name: Cluster model
+  hosts: localhost
+  gather_facts: false
+  tags: [always]
+  roles:
+    - cluster_model
+
+- name: Discover the BMCs
+  hosts: localhost
+  gather_facts: false
+  tags: [discover]
+  tasks:
+    - name: Redfish discovery
+      ansible.builtin.import_role:
+        name: baremetal
+        tasks_from: discover
+
+- name: Published ISOs
+  hosts: localhost
+  gather_facts: false
+  tags: [media, install]
+  tasks:
+    - name: ISO names and URLs
+      ansible.builtin.import_role:
+        name: baremetal
+        tasks_from: isos
+
+- name: Media server
+  hosts: media_hosts
+  gather_facts: true
+  tags: [media]
+  vars:
+    c: "{{ hostvars['localhost'].c }}"
+  tasks:
+    - name: nginx serving the ISOs
+      ansible.builtin.import_role:
+        name: baremetal
+        tasks_from: media
+
+- name: Media check
+  hosts: localhost
+  gather_facts: false
+  tags: [media]
+  tasks:
+    - name: Every ISO URL answers
+      ansible.builtin.import_role:
+        name: baremetal
+        tasks_from: media_check
+      when: media_state | default('present') == 'present'
+
+- name: Install
+  hosts: localhost
+  gather_facts: false
+  tags: [install]
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ kubeconfig }}"
+  tasks:
+    - name: Install the named nodes
+      ansible.builtin.import_role:
+        name: baremetal
+        tasks_from: install
+
+- name: Eject
+  hosts: localhost
+  gather_facts: false
+  tags: [eject, never]
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ kubeconfig }}"
+  tasks:
+    - name: Eject the install ISOs from joined nodes
+      ansible.builtin.import_role:
+        name: baremetal
+        tasks_from: eject
