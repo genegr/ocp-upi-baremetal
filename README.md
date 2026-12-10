@@ -1,12 +1,14 @@
-# OpenShift UPI "bare metal" on virtual machines
+# ocp-upi-baremetal: OpenShift UPI bare metal, on VMs and real servers
 
 Install OpenShift with the **user-provisioned bare-metal flow** (`platform: none`) on VMs, treating them exactly like
-physical servers. This suits labs, demos and anywhere you want the bare-metal install experience without the hardware:
+physical servers, and optionally on real servers as workers next to them. VMs alone suit labs, demos and anywhere you
+want the bare-metal install experience without the hardware:
 
 - **OpenTofu** creates the VMs on a virtualization platform. **vSphere** is implemented. The platform layer is
   pluggable (`platforms/`), so others such as Nutanix or Proxmox can be added without touching the rest.
 - Every node boots its own **self-installing RHCOS ISO**. The ISO carries the node's **static IP** (NetworkManager
-  keyfile, matched by MAC) and its **ignition**, and writes RHCOS to disk. There is no PXE, DHCP or HTTP server.
+  keyfile, matched by MAC) and its **ignition**, and writes RHCOS to disk. There is no PXE or DHCP, and VMs need no
+  HTTP server (physical workers fetch their ISO from one).
 - From there on it is plain bare metal: bootstrap, CSR approval, install complete.
 - **Ansible** drives everything: tools, DNS records and HAProxy on a Docker host, ignition, ISOs, OpenTofu, the
   install phases and users. It uses real modules, not shell scripts.
