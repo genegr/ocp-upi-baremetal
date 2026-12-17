@@ -148,6 +148,15 @@ ent_iscsi = copy.deepcopy(ent); ent_iscsi["storage"]["portworx"]["san_type"] = "
 ci = cluster_model(ent_iscsi, EXAMPLE)["storage"]
 check("storage: PX Enterprise on iSCSI keeps native NVMe multipath", ci["kernel_args"] == [])
 check("storage: transport from san_type", (cs["storage"]["transport"], ci["transport"]) == ("nvme-tcp", "iscsi"))
+check("storage: NVMe host files off with iSCSI by default, always on with an NVMe transport",
+      (ci["nvme_host"], cs["storage"]["nvme_host"]) == (False, True))
+nh = copy.deepcopy(ent_iscsi); nh["storage"]["nvme_host"] = True
+check("storage: nvme_host adds the NVMe/TCP host files next to iSCSI",
+      (lambda s: (s["transport"], s["nvme_host"]))(cluster_model(nh, EXAMPLE)["storage"]) == ("iscsi", True))
+bad = copy.deepcopy(ent_iscsi); bad["storage"]["nvme_host"] = "yes"
+rejects("storage: nvme_host is a boolean", bad, "nvme_host must be true or false")
+bad = copy.deepcopy(st); bad["storage"]["portworx"]["san_type"] = "NVMEOF-RDMA"; bad["storage"]["nvme_host"] = True
+rejects("storage: nvme_host (NVMe/TCP) not with NVMe/RDMA", bad, "not with san_type NVMEOF-RDMA")
 check("storage: iSCSI limits Portworx to the storage networks' portals",
       [e["name"] for e in ci["portworx"]["env"]] == ["PURE_FLASHARRAY_SAN_TYPE", "PURE_ISCSI_ALLOWED_CIDRS"]
       and ci["portworx"]["env"][1]["value"] == ",".join(n["cidr"] for n in ent_iscsi["storage"]["networks"]))
@@ -178,6 +187,36 @@ bad = copy.deepcopy(ic); bad["storage"]["portworx"]["iscsi"]["subnet_aware_login
 rejects("storage: subnet_aware_login is a bool", bad, "subnet_aware_login must be true or false")
 bad = copy.deepcopy(ic); bad["storage"]["portworx"]["san_type"] = "NVMEOF-TCP"
 rejects("storage: the iSCSI options need san_type ISCSI", bad, "need storage.portworx.san_type ISCSI")
+# iSCSI and NVMe/TCP subnets side by side on the same NICs (one VLAN, two subnets each), PX-CSI on iSCSI
+mix = copy.deepcopy(ic); mix["storage"]["portworx"]["iscsi"] = {}; mix["storage"]["nvme_host"] = True
+mix["storage"]["networks"] += [
+    {"name": "nvme-a", "nic": 1, "cidr": "198.51.100.128/25", "host_offset": 10, "protocol": "nvme-tcp"},
+    {"name": "nvme-b", "nic": 2, "cidr": "203.0.113.128/25", "host_offset": 10, "protocol": "nvme-tcp"}]
+cmix = cluster_model(mix, EXAMPLE)
+mm0 = next(n for n in cmix["nodes"] if n["name"] == "master0")
+check("storage: protocol per network (default iscsi), on the node addresses",
+      [(s["name"], s["protocol"]) for s in mm0["storage"]]
+      == [("iscsi-a", "iscsi"), ("iscsi-b", "iscsi"), ("nvme-a", "nvme-tcp"), ("nvme-b", "nvme-tcp")])
+check("storage: PURE_ISCSI_ALLOWED_CIDRS from the iSCSI networks only",
+      cmix["storage"]["portworx"]["env"][-1] == {"name": "PURE_ISCSI_ALLOWED_CIDRS",
+                                                  "value": "198.51.100.0/24,203.0.113.0/24"})
+bad = copy.deepcopy(mix); bad["storage"]["networks"][2]["protocol"] = "nvme-rdma"
+rejects("storage: network protocol iscsi or nvme-tcp", bad, "protocol must be iscsi or nvme-tcp")
+# per-node SAN type (PX-CSI multi-SAN protocol)
+pn = copy.deepcopy(mix); pn["storage"]["portworx"]["node_san_types"] = {"master0": "NVMEOF-TCP"}
+check("storage: node_san_types -> StorageCluster spec.nodes by hostname",
+      cluster_model(pn, EXAMPLE)["storage"]["portworx"]["nodes"]
+      == [{"selector": {"nodeName": mm0["hostname"]},
+           "env": [{"name": "PURE_FLASHARRAY_SAN_TYPE", "value": "NVMEOF-TCP"}]}])
+check("storage: no node_san_types, no spec.nodes", cmix["storage"]["portworx"]["nodes"] == [])
+bad = copy.deepcopy(pn); bad["storage"]["portworx"]["node_san_types"] = {"bootstrap": "NVMEOF-TCP"}
+rejects("storage: node_san_types only for storage nodes", bad, "is not a storage node")
+bad = copy.deepcopy(pn); bad["storage"]["portworx"]["node_san_types"] = {"master0": "NVME"}
+rejects("storage: node_san_types values", bad, "must be ISCSI, FC, NVMEOF-TCP")
+bad = copy.deepcopy(pn); bad["storage"]["nvme_host"] = False
+rejects("storage: a node on NVMEOF-TCP needs nvme_host", bad, "needs storage.nvme_host")
+bad = copy.deepcopy(pn); bad["storage"]["portworx"]["image"] = "portworx/px-pure-csi-driver:26.2.0"
+rejects("storage: node_san_types needs PX-CSI 26.3", bad, "needs PX-CSI 26.3.0")
 
 # --- bare-metal workers -------------------------------------------------------------------------------------------
 # MACs from RFC 7042's documentation range (00:00:5e:00:53:xx): outside vSphere's, as a real server's NIC.
@@ -453,6 +492,23 @@ try:
     check("nmstate_storage_interfaces: unknown MAC rejected", False)
 except AnsibleFilterError:
     check("nmstate_storage_interfaces: unknown MAC rejected", True)
+# Two storage networks on one NIC (iSCSI + NVMe/TCP subnet): one interface, both addresses, in network order
+two = [m0["storage"][0] | {"mac": "00:50:56:02:42:51"},
+       m0["storage"][0] | {"name": "nvme-a", "mac": "00:50:56:02:42:51", "address": "198.51.100.200"}]
+check("nmstate_storage_interfaces: networks on the same NIC become its addresses",
+      nmstate_storage_interfaces(two, by_mac)[0]["ipv4"]["address"]
+      == [{"ip": "198.51.100.51", "prefix-length": 24}, {"ip": "198.51.100.200", "prefix-length": 24}]
+      and len(nmstate_storage_interfaces(two, by_mac)) == 1)
+try:
+    nmstate_storage_interfaces([two[0], two[1] | {"mtu": 9000}], by_mac)
+    check("nmstate_storage_interfaces: different MTUs on one NIC rejected", False)
+except AnsibleFilterError as exc:
+    check("nmstate_storage_interfaces: different MTUs on one NIC rejected", "wants MTU" in str(exc))
+mixed = node_nns("master0", same)
+mixed["item"]["storage"] += [{"name": "nvme-a", "protocol": "nvme-tcp", "mac": "00:50:56:02:42:51"},
+                             {"name": "iscsi-c", "mac": "00:50:56:03:42:51"}]
+check("storage_network_ifaces: iSCSI networks only, each NIC once",
+      storage_network_ifaces([mixed]) == ["ens34", "ens35"])
 
 print(f"\n{'FAILED: ' + ', '.join(failures) if failures else 'all tests passed'}")
 sys.exit(1 if failures else 0)

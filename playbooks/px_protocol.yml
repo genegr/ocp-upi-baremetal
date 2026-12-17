@@ -1,0 +1,206 @@
+---
+# PX-CSI SAN type per node (PX-CSI >= 26.3, operator >= 26.4, "multi-SAN protocol"; Portworx docs
+# portworx-csi/how-to-guides/configure-multi-san-protocol, "Change the protocol on an existing node"), one node per
+# run, to the type storage.portworx.node_san_types gives it:
+#   cordon + drain -> StorageCluster spec.nodes[] entry for the node -> delete its node-plugin Pod (the operator does
+#   not restart it on a spec.nodes change) -> StorageNodeInitiator <node> spec.sanTypes == [<type>] -> uncordon.
+# The drain detaches the node's volumes first: an array host cannot use a volume connected over the other protocol.
+# PX-CSI then moves its own array host (StorageNodeInitiator purityHostName) to the node's NQN (or IQN). Before an
+# NVMe move no other array host may hold the node's NQN (e.g. one OpenStack Cinder created and still uses): checked.
+# Nothing to do when the entry and the initiator already match. --check shows the plan only.
+# storage.portworx.san_type stays the cluster default; the portworx phase leaves spec.nodes to this playbook.
+#   ansible-playbook playbooks/px_protocol.yml -e cluster=<name> -e px_node=<node name> [-e rolling_yes=true]
+- name: Cluster model
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - cluster_model
+
+- name: PX-CSI SAN type of one node
+  hosts: localhost
+  gather_facts: false
+  module_defaults:
+    group/kubernetes.core.k8s:
+      kubeconfig: "{{ kubeconfig }}"
+  vars:
+    px: "{{ c.storage.portworx }}"
+    fa: "{{ c.storage.flasharray }}"
+    sc_name: "px-{{ c.cluster.name }}"
+  tasks:
+    - name: A storage node with a SAN type in storage.portworx.node_san_types
+      ansible.builtin.assert:
+        that:
+          - px.enabled and px.mode == 'csi'
+          - px_node is defined and px_node in px.node_san_types
+        fail_msg: >-
+          -e px_node=<one of {{ px.node_san_types.keys() | list }}> (storage.portworx.node_san_types, csi mode)
+        quiet: true
+
+    - name: Node, wanted type and StorageCluster entry
+      ansible.builtin.set_fact:
+        pnode: "{{ c.nodes | selectattr('name', 'eq', px_node) | first }}"
+        pwant: "{{ px.node_san_types[px_node] }}"
+
+    - name: StorageCluster
+      kubernetes.core.k8s_info:
+        api_version: core.libopenstorage.org/v1
+        kind: StorageCluster
+        namespace: "{{ px.namespace }}"
+        name: "{{ sc_name }}"
+      register: psc
+
+    - name: StorageNodeInitiator of {{ px_node }}
+      kubernetes.core.k8s_info:
+        api_version: storage.purestorage.com/v1alpha1
+        kind: StorageNodeInitiator
+        name: "{{ pnode.hostname }}"
+      register: psni
+
+    - name: What changes
+      ansible.builtin.set_fact:
+        pentry: "{{ px.nodes | selectattr('selector.nodeName', 'eq', pnode.hostname) | first }}"
+        plive_nodes: "{{ psc.resources[0].spec.nodes | default([]) }}"
+        phave: "{{ (psni.resources[0].spec.sanTypes | default([])) if psni.resources else [] }}"
+        phost: "{{ (psni.resources[0].spec.purityHostName | default('')) if psni.resources else '' }}"
+
+    - name: Plan
+      ansible.builtin.set_fact:
+        pnodes_new: >-
+          {{ plive_nodes | rejectattr('selector.nodeName', 'defined') | list
+             + plive_nodes | selectattr('selector.nodeName', 'defined')
+               | rejectattr('selector.nodeName', 'eq', pnode.hostname) | list
+             + [pentry] }}
+        ptodo: >-
+          {{ phave != [pwant]
+             or plive_nodes | selectattr('selector.nodeName', 'defined')
+                | selectattr('selector.nodeName', 'eq', pnode.hostname) | list != [pentry] }}
+
+    - name: StorageCluster exists
+      ansible.builtin.assert:
+        that: psc.resources | length == 1
+        fail_msg: "StorageCluster {{ sc_name }} not found in {{ px.namespace }} (storage phase portworx first)"
+        quiet: true
+
+    - name: Show the plan
+      ansible.builtin.debug:
+        msg: >-
+          {{ px_node }} ({{ pnode.hostname }}): {{ phave | join(',') or 'no initiator yet' }} -> {{ pwant }}
+          {{ '(nothing to do)' if not ptodo else '; drain, spec.nodes entry, node-plugin restart, uncordon' }};
+          array host {{ phost or '?' }}
+
+    - name: Move {{ px_node }}
+      when: ptodo and not ansible_check_mode
+      block:
+        - name: The node's NQN (check Pod, read-only)
+          ansible.builtin.include_role:
+            name: storage_node
+            tasks_from: verify
+          vars:
+            storage_nodes: ["{{ pnode }}"]
+          when: pwant.startswith('NVMEOF')
+
+        - name: Array hosts
+          everpure.flasharray.purefa_info:
+            gather_subset: [hosts]
+            fa_url: "{{ fa.endpoint }}"
+            api_token: "{{ fa_admin_token }}"
+          register: pfa
+          no_log: true
+          when: pwant.startswith('NVMEOF')
+
+        - name: No other array host holds the node's NQN
+          ansible.builtin.assert:
+            that: pothers | length == 0
+            fail_msg: >-
+              {{ pnqn }} is on array host(s) {{ pothers }}, not PX-CSI's {{ phost }}: PX-CSI could not move its host
+              to it. A host OpenStack Cinder created (<node>-...-cinder) goes when Cinder detaches its last volume.
+            quiet: true
+          vars:
+            pnqn: "{{ storage_node_facts[px_node].hostnqn }}"
+            pothers: >-
+              {{ pfa.purefa_info.hosts | dict2items | selectattr('value.nqn', 'defined')
+                 | selectattr('value.nqn', 'contains', pnqn) | map(attribute='key') | reject('eq', phost) | list }}
+          when: pwant.startswith('NVMEOF')
+
+        - name: Confirm
+          ansible.builtin.pause:
+            prompt: "Drain {{ px_node }} and switch PX-CSI to {{ pwant }}? Enter to go on, Ctrl-C then A to abort"
+          when: not rolling_yes | default(false) | bool
+
+        # As rolling_update: guard Pods on masters need force; a PodDisruptionBudget may block for a while.
+        - name: Drain {{ px_node }}
+          kubernetes.core.k8s_drain:
+            name: "{{ pnode.hostname }}"
+            state: drain
+            delete_options:
+              ignore_daemonsets: true
+              delete_emptydir_data: true
+              force: true
+              wait_timeout: 900
+          register: pdrained
+          until: pdrained is succeeded
+          retries: 20
+          delay: 30
+
+        - name: StorageCluster spec.nodes (merge patch replaces the list)
+          kubernetes.core.k8s:
+            api_version: core.libopenstorage.org/v1
+            kind: StorageCluster
+            namespace: "{{ px.namespace }}"
+            name: "{{ sc_name }}"
+            state: patched
+            merge_type: merge
+            definition:
+              spec:
+                nodes: "{{ pnodes_new }}"
+
+        - name: Node-plugin Pod on {{ px_node }}
+          kubernetes.core.k8s_info:
+            kind: Pod
+            namespace: "{{ px.namespace }}"
+            label_selectors: [app.kubernetes.io/component=node-plugin]
+            field_selectors: ["spec.nodeName={{ pnode.hostname }}"]
+          register: pplugin
+
+        - name: Restart it (the DaemonSet recreates it)
+          kubernetes.core.k8s:
+            kind: Pod
+            namespace: "{{ px.namespace }}"
+            name: "{{ item.metadata.name }}"
+            state: absent
+            wait: true
+          loop: "{{ pplugin.resources }}"
+          loop_control:
+            label: "{{ item.metadata.name }}"
+
+        - name: StorageNodeInitiator reports {{ pwant }}
+          kubernetes.core.k8s_info:
+            api_version: storage.purestorage.com/v1alpha1
+            kind: StorageNodeInitiator
+            name: "{{ pnode.hostname }}"
+          register: psni_after
+          until: (psni_after.resources[0].spec.sanTypes | default([])) == [pwant]
+          retries: 60
+          delay: 10
+
+        - name: Node-plugin Pod Ready again
+          kubernetes.core.k8s_info:
+            kind: Pod
+            namespace: "{{ px.namespace }}"
+            label_selectors: [app.kubernetes.io/component=node-plugin]
+            field_selectors: ["spec.nodeName={{ pnode.hostname }}"]
+          register: pplugin_after
+          until: >-
+            pplugin_after.resources | length == 1
+            and pplugin_after.resources[0] | k8s_condition('Ready') == 'True'
+          retries: 60
+          delay: 10
+
+        - name: Uncordon {{ px_node }}
+          kubernetes.core.k8s_drain:
+            name: "{{ pnode.hostname }}"
+            state: uncordon
+
+        - name: Result
+          ansible.builtin.debug:
+            msg: "{{ px_node }}: {{ psni_after.resources[0].spec }}"

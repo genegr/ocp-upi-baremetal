@@ -154,6 +154,18 @@
     label: "{{ item.name }}"
   when: not ansible_check_mode
 
+# Per-node SAN types (storage.portworx.node_san_types) need a drain first: playbooks/px_protocol.yml applies them one
+# node at a time. This phase never writes spec.nodes (the merge patch above leaves it alone); it only says what's left.
+- name: Per-node SAN types still to apply
+  ansible.builtin.debug:
+    msg: >-
+      spec.nodes differs from storage.portworx.node_san_types for:
+      {{ ppending | join(', ') }}: playbooks/px_protocol.yml -e px_node=<node> for each
+  vars:
+    plive: "{{ px_sc.resources[0].spec.nodes | default([]) if px_sc.resources | default([]) else [] }}"
+    ppending: "{{ px.nodes | reject('in', plive) | map(attribute='selector.nodeName') | list }}"
+  when: px.mode == 'csi' and not ansible_check_mode and ppending | length > 0
+
 - name: Portworx Enterprise nodes, PX-CSI integration, license
   ansible.builtin.include_tasks: enterprise.yml
   when: px.mode == 'enterprise'

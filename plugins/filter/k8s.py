@@ -50,7 +50,9 @@ def nns_ifaces_by_mac(nns):
 
 def storage_network_ifaces(results):
     """k8s_info results of the storage nodes' NodeNetworkState (a loop over cluster-model nodes: `item` is the node,
-    `resources` its NodeNetworkState) -> the host NIC name of each storage network, in storage-network order.
+    `resources` its NodeNetworkState) -> the host NIC name of each iSCSI storage network, in storage-network order,
+    each NIC once (an NVMe/TCP subnet on the same NIC adds nothing: open-iscsi records and PURE_ISCSI_ALLOWED_IFACES
+    are per NIC).
 
     The NIC is found by the MAC the cluster model gave the VM's NIC for that network, so nothing is guessed from
     naming conventions. The names must be the same on every node (one MachineConfig and one StorageCluster serve all
@@ -63,6 +65,8 @@ def storage_network_ifaces(results):
         by_mac = nns_ifaces_by_mac(r["resources"][0])
         per_node[node["name"]] = []
         for s in node.get("storage") or []:
+            if s.get("protocol", "iscsi") != "iscsi":
+                continue
             nic = by_mac.get(str(s["mac"]).lower())
             if not nic:
                 raise AnsibleFilterError(f"no interface with MAC {s['mac']} (storage network {s['name']}) "
@@ -71,27 +75,40 @@ def storage_network_ifaces(results):
     mappings = {tuple(v) for v in per_node.values()}
     if len(mappings) > 1:
         raise AnsibleFilterError(f"the storage networks sit on different NICs per node: {per_node}")
-    return [nic for _, nic in next(iter(mappings), ())]
+    nics = [nic for _, nic in next(iter(mappings), ())]
+    return [n for i, n in enumerate(nics) if n not in nics[:i]]
 
 
 def nmstate_storage_interfaces(storage, ifaces_by_mac):
     """A node's storage addresses (cluster model nodes[].storage) -> NMState desiredState.interfaces.
 
-    Static IPv4 only: no gateway, no DNS, no IPv6, so the storage NICs never carry other traffic."""
+    One interface per NIC: storage networks on the same NIC (e.g. an iSCSI and an NVMe/TCP subnet on one VLAN) become
+    its addresses, in storage-network order; their MTUs must agree. Static IPv4 only: no gateway, no DNS, no IPv6, so
+    the storage NICs never carry other traffic."""
     out = []
+    by_name = {}
     for s in storage or []:
         name = (ifaces_by_mac or {}).get(str(s["mac"]).lower())
         if not name:
             raise AnsibleFilterError(f"no interface with MAC {s['mac']} ({s['name']}) on this node")
-        out.append({
+        addr = {"ip": s["address"], "prefix-length": int(s["prefix"])}
+        if name in by_name:
+            iface = by_name[name]
+            if iface["mtu"] != int(s["mtu"]):
+                raise AnsibleFilterError(f"storage network {s['name']} wants MTU {s['mtu']} on {name}, "
+                                         f"another network on that NIC {iface['mtu']}")
+            iface["ipv4"]["address"].append(addr)
+            continue
+        iface = {
             "name": name,
             "type": "ethernet",
             "state": "up",
             "mtu": int(s["mtu"]),
-            "ipv4": {"enabled": True, "dhcp": False,
-                     "address": [{"ip": s["address"], "prefix-length": int(s["prefix"])}]},
+            "ipv4": {"enabled": True, "dhcp": False, "address": [addr]},
             "ipv6": {"enabled": False},
-        })
+        }
+        by_name[name] = iface
+        out.append(iface)
     return out
 
 
