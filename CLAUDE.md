@@ -123,6 +123,10 @@ clusters/                <name>.yaml, <name>.htpasswd.yml, vault.yml (gitignored
 - An ingress pool with one node DOWN is normal (2 routers on 3 nodes).
 - **RHCOS ships the same `/etc/nvme/hostnqn` and `hostid` on every node**; the array tells hosts apart by NQN, so the
   `storage_node` MachineConfig derives them once from the SMBIOS UUID.
+- **Dead iSCSI sessions deadlock drains**: when an array port leaves iSCSI (e.g. moved to `nvme-tcp`) under a logged-in
+  node, PX-CSI's NodeUnstage fails on the vanished device ("no such device"), the volume stays attached, its Pod
+  can't start on another node and PodDisruptionBudgets block the drain (found 2026-12-17 in an MCO rollout). Log out
+  and delete the records for that portal on every node before moving the port.
 - **MachineConfig systemd units: order late (`Before=kubelet.service`), never against early-boot units.**
   `Before=multipathd.service` (runs before `local-fs-pre.target`) plus default `After=sysinit.target` is an ordering
   cycle: systemd dropped the job, master2 had no IP ("Failed to find a suitable node IP"), the MCO stalled with it down.

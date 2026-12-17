@@ -159,6 +159,7 @@ Other playbooks:
 | `playbooks/users.yml` | HTPasswd users and roles from `clusters/<name>.htpasswd.yml` |
 | `playbooks/baremetal.yml` | physical workers, by step: `--tags discover` (read-only), `media`, `install` (`-e '{"bm_install": [...]}'`), `eject` |
 | `playbooks/rolling_update.yml` | memory/CPU/nested-virt changes, one node at a time (drain, apply, reboot, uncordon) |
+| `playbooks/px_protocol.yml` | PX-CSI SAN type of one node (`storage.portworx.node_san_types`): drain, `StorageCluster` `spec.nodes[]`, node-plugin restart, uncordon |
 | `playbooks/destroy.yml` | VMs + ISOs (asks for the cluster name; `-e destroy_infra=true` also removes DNS/HAProxy); physical workers are left as they are |
 | `playbooks/tools/oc.yml` | `-e "oc_args='get nodes'"`: oc of the cluster's release against the cluster |
 
@@ -318,14 +319,22 @@ tb ansible-playbook playbooks/storage.yml -e cluster=<name> --tags smoke -e stor
 | Tag | What it does |
 |---|---|
 | `nics` | adds the data NICs, one node at a time (drain, apply, Ready, uncordon) |
-| `network` | NMState operator (pinned CSV, manual approval); one `NodeNetworkConfigurationPolicy` per node. The interface is found by MAC; static IPv4, no gateway |
+| `network` | NMState operator (pinned CSV, manual approval); one `NodeNetworkConfigurationPolicy` per node. The interface is found by MAC; static IPv4, no gateway. Networks on the same NIC (an iSCSI and an NVMe/TCP subnet on one VLAN, `protocol: nvme-tcp`) become its addresses |
 | `node` | one MachineConfig per pool and transport (`99-<role>-pure-nvme-tcp`, `-iscsi`, ...): Pure `multipath.conf` and udev rules and `multipathd` for all; NVMe adds `nvme_tcp` and a **unique NVMe host NQN** per node (the RHCOS image ships one NQN for every node, and the array tells hosts apart by NQN); iSCSI adds `iscsid` (RHCOS generates a unique initiator name). `storage.nvme_host: true` adds the NVMe/TCP files (`nvme_tcp`, unique NQN) next to iSCSI or FC too, for another consumer attaching over NVMe/TCP (e.g. OpenStack Cinder's PureNVMEDriver on the masters). Switching `san_type` removes the other transport's MachineConfig in the same run. The MCO reboots the nodes one at a time; a Pod per node then verifies |
 | `flasharray` | `everpure.flasharray` modules: realm (+quota), pod in the realm, management-access policy. Then `purefa_realm_admin` creates a user with no global role and the policy, plus its API token (kept in `.state/clusters/<name>/`, mode 0600; `-e flasharray_rotate_token=true` replaces it) |
-| `portworx` | Portworx operator (pinned CSV, manual approval), `px-pure-secret` with the realm user's token, `StorageCluster`, StorageClass (`pure_block`, realm pod). In enterprise mode, also the license, and the KubeVirt StorageClasses |
+| `portworx` | Portworx operator (pinned CSV, manual approval), `px-pure-secret` with the realm user's token, `StorageCluster`, StorageClass (`pure_block`, realm pod). In enterprise mode, also the license, and the KubeVirt StorageClasses. It never writes `spec.nodes`: per-node SAN types (`storage.portworx.node_san_types`, PX-CSI >= 26.3) go through `playbooks/px_protocol.yml -e px_node=<node>`, one node per run: drain, `spec.nodes[]` entry, node-plugin restart, `StorageNodeInitiator` check, uncordon |
 | `smoke` | a PVC and a Pod that writes and reads it; checks that the realm pod on the array grows by the PVC's size, then cleans up, also after a failed check |
 
 `playbooks/status.yml` adds the storage health: policies, StorageCluster, CSI driver per node, StorageClass, and realm
 usage against its quota.
+
+**iSCSI to NVMe/TCP on a running cluster** (PX-CSI 26.3 or later). Give the array ports for NVMe/TCP the `nvme-tcp`
+service and their own subnets (`storage.networks` with `protocol: nvme-tcp`, on the same NICs when the VLAN is shared),
+set `storage.nvme_host: true` and run the `network` and `node` phases (rolling reboot, unique NQNs). Then move one node
+at a time with `playbooks/px_protocol.yml`, after `storage.portworx.node_san_types` names it. After each node, attach a
+test PVC on it before the next one: the drain left it without volumes. Before any port leaves iSCSI, log the nodes out
+of it and delete the records: a dead session blocks the next drain. When every node is on NVMe/TCP, `san_type:
+NVMEOF-TCP` with `node_san_types` emptied removes the iSCSI MachineConfig.
 
 **Portworx Enterprise** (`storage.portworx.mode: enterprise`). Portworx Enterprise builds its storage pools on
 FlashArray cloud drives in the realm pod: by default a 500 GiB pool drive and a 64 GiB metadata drive per storage

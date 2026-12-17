@@ -44,6 +44,27 @@ persistent storage".
   hand with `iscsiadm`) and `iscsi.subnet_aware_login` (`ENABLE_SUBNET_AWARE_ISCSI_LOGIN`). Before choosing storage
   addresses on an iSCSI VLAN, look for a DHCP service on it (a pool there is why `host_offset` exists) and for the
   addresses other hosts use; probe with ARP.
+- **iSCSI to NVMe/TCP on a running cluster** (PX-CSI >= 26.3, operator >= 26.4): NVMe/TCP subnets as
+  `storage.networks` with `protocol: nvme-tcp`, on the same NICs if the VLAN is shared (one interface, two
+  addresses), plus `storage.nvme_host: true` (`network`, `node` phases). Then `storage.portworx.node_san_types:
+  {<node>: NVMEOF-TCP}` and `playbooks/px_protocol.yml -e px_node=<node>`, one node per run: drain, `spec.nodes[]`
+  entry, node-plugin restart, `StorageNodeInitiator` `sanTypes` check, uncordon. PX-CSI moves its own array host
+  (`purityHostName`) to the NQN; the playbook refuses while another array host holds that NQN (e.g. one OpenStack
+  Cinder created). The array's ports need the `nvme-tcp` service (one service per port on Purity//FA).
+  - **Before any drain, no dead iSCSI sessions** on the node: a session to a portal that moved off iSCSI makes
+    PX-CSI's NodeUnstage fail ("open /dev/sdX: no such device"), the volume stays attached, its Pod can't start
+    elsewhere and the drain deadlocks on PodDisruptionBudgets (also an MCO rollout's drain). Log them out and delete
+    their records first (`oc debug node/<node> -- chroot /host iscsiadm -m node -p <portal>:3260 -u`, then `-o delete`).
+  - **After each node**: the drain left it without volumes, so its NVMe path is untested. Attach a test PVC with a
+    Pod pinned to it (`nodeName`) and check the array host has the NQN, no IQN, and `nvme list-subsys` on the node
+    shows a live controller per array port, before draining the next node. The drain's "timeout reached while pods
+    were still running" lists only the static (mirror) Pods, which a drain never evicts.
+  - PX-CSI deletes its array host when the node's last volume detaches: an idle node has none until the next
+    attach. Right after a first attach the array may report `port_connectivity` "None" for a while; the node's
+    `nvme list-subsys` is the truth. New `nvme-tcp` ports are picked up at the next attach (one controller each).
+  - Once every node is on NVMe/TCP, its iSCSI sessions are logged out and their records deleted (nothing logs in
+    again), so the array's last iSCSI ports can move too. Then `san_type: NVMEOF-TCP` cluster-wide with
+    `node_san_types` emptied replaces the iSCSI MachineConfig (`iscsid` off; one more rolling reboot).
 - **Mode** `storage.portworx.mode`: `csi` (PX-CSI only) or `enterprise` (Portworx Enterprise on FlashArray cloud
   drives in the realm pod + one-way PX-CSI integration for FADA volumes; needs `vault_px_activation_code`). Enterprise
   auto-builds a Kube Datastore per FlashArray (`pxctl kubedatastore list`); the operator adds

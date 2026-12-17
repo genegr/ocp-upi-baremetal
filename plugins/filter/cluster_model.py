@@ -154,6 +154,10 @@ DEFAULTS = {
             # one needs. subnet_aware_login: ENABLE_SUBNET_AWARE_ISCSI_LOGIN, initiator and target interfaces matched
             # by subnet (PX-CSI >= 26.1).
             "iscsi": {"bind_interfaces": False, "subnet_aware_login": False},
+            # Per-node SAN type (PX-CSI >= 26.3, operator >= 26.4, "multi-SAN protocol"): {<node name>: <san_type>},
+            # StorageCluster spec.nodes[] entries overriding san_type on those nodes. Moving a node is a drain plus a
+            # node-plugin restart (playbooks/px_protocol.yml), one node at a time.
+            "node_san_types": {},
             "namespace": "portworx",
             "storageclass": {"name": "px-fa", "default": False},  # the FADA StorageClass (both modes)
             "enterprise": {
@@ -599,6 +603,11 @@ def _storage(c, nodes, net):
         except ValueError as exc:
             _die(f"storage network {sn['name']}: {exc}")
         sn.setdefault("mtu", 1500)
+        # iscsi (default) or nvme-tcp: an NVMe/TCP subnet, possibly on the same NIC as an iSCSI one (one VLAN, two
+        # subnets). Only iSCSI networks feed open-iscsi records and PURE_ISCSI_ALLOWED_*.
+        sn.setdefault("protocol", "iscsi")
+        if sn["protocol"] not in ("iscsi", "nvme-tcp"):
+            _die(f"storage network {sn['name']}: protocol must be iscsi or nvme-tcp")
         # A host_offset without `host` means offset mode (it used to be ignored: `same` was the default).
         host = sn.get("host", "offset" if "host_offset" in sn else "same")
         if host != "same" and "host_offset" not in sn:
@@ -622,7 +631,8 @@ def _storage(c, nodes, net):
             if str(addr) in taken:
                 _die(f"storage network {sn['name']}: {addr} for {n['name']} collides with another address")
             taken.add(str(addr))
-            n["storage"].append({"name": sn["name"], "mac": n["nics"][int(sn["nic"])]["mac"],
+            n["storage"].append({"name": sn["name"], "protocol": sn["protocol"],
+                                 "mac": n["nics"][int(sn["nic"])]["mac"],
                                  "address": str(addr), "prefix": scidr.prefixlen, "mtu": int(sn["mtu"])})
 
     # MachineConfigPools of the nodes that run workloads (they get the multipath/udev MachineConfig).
@@ -706,9 +716,26 @@ def _storage(c, nodes, net):
     if st["transport"] == "iscsi":
         if iscsi["subnet_aware_login"]:
             px["env"].append({"name": "ENABLE_SUBNET_AWARE_ISCSI_LOGIN", "value": "true"})
-        if st["networks"]:
-            px["env"].append({"name": "PURE_ISCSI_ALLOWED_CIDRS",
-                              "value": ",".join(sn["cidr"] for sn in st["networks"])})
+        iscsi_cidrs = [sn["cidr"] for sn in st["networks"] if sn["protocol"] == "iscsi"]
+        if iscsi_cidrs:
+            px["env"].append({"name": "PURE_ISCSI_ALLOWED_CIDRS", "value": ",".join(iscsi_cidrs)})
+    # Per-node SAN type: StorageCluster spec.nodes[] (selector nodeName = the node's hostname), first match wins.
+    if not isinstance(px["node_san_types"], dict):
+        _die("storage.portworx.node_san_types must be a mapping {<node name>: <san_type>}")
+    px["nodes"] = []
+    for name, san in px["node_san_types"].items():
+        node = next((n for n in nodes if n["name"] == name), None)
+        if node is None or name not in st["nodes"]:
+            _die(f"storage.portworx.node_san_types: {name} is not a storage node ({', '.join(st['nodes'])})")
+        if san not in ("ISCSI", "FC", "NVMEOF-TCP", "NVMEOF-RDMA", "NVMEOF-FC"):
+            _die(f"storage.portworx.node_san_types.{name} must be ISCSI, FC, NVMEOF-TCP, NVMEOF-RDMA or NVMEOF-FC")
+        if san == "NVMEOF-TCP" and not st["nvme_host"]:
+            _die(f"storage.portworx.node_san_types.{name}: NVMEOF-TCP needs storage.nvme_host (unique host NQNs)")
+        if px["mode"] != "csi" or _image_version(px["image"]) < (26, 3):
+            _die("storage.portworx.node_san_types needs PX-CSI 26.3.0 or later in csi mode "
+                 f"(image {px['image']})")
+        px["nodes"].append({"selector": {"nodeName": node["hostname"]},
+                            "env": [{"name": "PURE_FLASHARRAY_SAN_TYPE", "value": san}]})
 
 
 def _image_version(image):
