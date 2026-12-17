@@ -148,6 +148,15 @@ ent_iscsi = copy.deepcopy(ent); ent_iscsi["storage"]["portworx"]["san_type"] = "
 ci = cluster_model(ent_iscsi, EXAMPLE)["storage"]
 check("storage: PX Enterprise on iSCSI keeps native NVMe multipath", ci["kernel_args"] == [])
 check("storage: transport from san_type", (cs["storage"]["transport"], ci["transport"]) == ("nvme-tcp", "iscsi"))
+check("storage: NVMe host files off with iSCSI by default, always on with an NVMe transport",
+      (ci["nvme_host"], cs["storage"]["nvme_host"]) == (False, True))
+nh = copy.deepcopy(ent_iscsi); nh["storage"]["nvme_host"] = True
+check("storage: nvme_host adds the NVMe/TCP host files next to iSCSI",
+      (lambda s: (s["transport"], s["nvme_host"]))(cluster_model(nh, EXAMPLE)["storage"]) == ("iscsi", True))
+bad = copy.deepcopy(ent_iscsi); bad["storage"]["nvme_host"] = "yes"
+rejects("storage: nvme_host is a boolean", bad, "nvme_host must be true or false")
+bad = copy.deepcopy(st); bad["storage"]["portworx"]["san_type"] = "NVMEOF-RDMA"; bad["storage"]["nvme_host"] = True
+rejects("storage: nvme_host (NVMe/TCP) not with NVMe/RDMA", bad, "not with san_type NVMEOF-RDMA")
 check("storage: iSCSI limits Portworx to the storage networks' portals",
       [e["name"] for e in ci["portworx"]["env"]] == ["PURE_FLASHARRAY_SAN_TYPE", "PURE_ISCSI_ALLOWED_CIDRS"]
       and ci["portworx"]["env"][1]["value"] == ",".join(n["cidr"] for n in ent_iscsi["storage"]["networks"]))

@@ -121,6 +121,11 @@ DEFAULTS = {
         "networks": [],
         # kubernetes-nmstate operator for the storage IPs (pinned CSV). A cluster upgraded past it records its CSV here.
         "nmstate_csv": "kubernetes-nmstate-operator.4.22.0-202609301304",
+        # NVMe host prerequisites (nvme_tcp at boot, a unique NVMe host NQN per node) on top of an iSCSI or FC
+        # transport, for another consumer of the nodes that attaches over NVMe/TCP (e.g. OpenStack Cinder's
+        # PureNVMEDriver, whose cinder-volume and Glance pods run on the compact cluster's masters). NVMe transports
+        # have them anyway.
+        "nvme_host": False,
         "flasharray": {
             "endpoint": "",
             "token_var": "vault_flasharray_api_token",  # vault variable with this array's admin API token
@@ -684,6 +689,12 @@ def _storage(c, nodes, net):
     # The node MachineConfig is per transport (99-<role>-pure-<transport>); the phase removes the other transports'.
     st["transport"] = {"NVMEOF-TCP": "nvme-tcp", "NVMEOF-RDMA": "nvme-rdma", "ISCSI": "iscsi", "FC": "fc"}.get(
         px["san_type"], "nvme-tcp")
+    if not isinstance(st["nvme_host"], bool):
+        _die("storage.nvme_host must be true or false")
+    if st["nvme_host"] and st["transport"] == "nvme-rdma":
+        _die("storage.nvme_host adds NVMe/TCP host prerequisites: not with san_type NVMEOF-RDMA")
+    # The MachineConfig carries the NVMe host files with an NVMe transport, or on request next to iSCSI / FC.
+    st["nvme_host"] = st["nvme_host"] or st["transport"].startswith("nvme")
     # Kernel arguments for the storage MachineConfig. Portworx Enterprise's FlashArray cloud drives over NVMe-oF need
     # dm-multipath, so RHCOS's native NVMe multipath goes off (PX refuses to start without it). PX-CSI alone keeps it.
     nvme_enterprise = px["enabled"] and px["mode"] == "enterprise" and st["transport"].startswith("nvme")

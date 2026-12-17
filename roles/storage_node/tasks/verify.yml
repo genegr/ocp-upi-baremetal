@@ -113,7 +113,7 @@
     storage_node_facts: >-
       {{ dict(storage_nodes | map(attribute='name') | zip(check_log.results | map(attribute='log_lines') | map('kv_lines'))) }}
 
-- name: Every node is ready for {{ c.storage.transport }} (multipath + udev config; unique host NQN or IQN)
+- name: Every node is ready for {{ c.storage.transport }}{{ ' + NVMe/TCP host' if c.storage.nvme_host and not c.storage.transport.startswith('nvme') else '' }} (multipath + udev config; unique host NQN / IQN)
   ansible.builtin.assert:
     that:
       - storage_node_facts.values() | map(attribute='multipath_conf') | unique == ['yes']
@@ -121,7 +121,11 @@
       - not (nvme or iscsi) or storage_node_facts.values() | map(attribute=host_id) | unique | length == storage_nodes | length
       - not (nvme or iscsi)
         or storage_node_facts.values() | map(attribute=host_id) | select('match', '^(nqn|iqn)\.') | list | length == storage_nodes | length
-      - not nvme or storage_node_facts.values() | map(attribute='nvme_module') | unique == ['yes']
+      - not c.storage.nvme_host or storage_node_facts.values() | map(attribute='nvme_module') | unique == ['yes']
+      # storage.nvme_host next to iSCSI / FC: the NQN must be unique too (the array tells NVMe hosts apart by it).
+      - not c.storage.nvme_host
+        or storage_node_facts.values() | map(attribute='hostnqn') | select('match', '^nqn\.') | unique | list | length
+           == storage_nodes | length
       - not nvme or storage_node_facts.values() | map(attribute='nvme_multipath') | unique
         == [('N' if 'nvme_core.multipath=N' in c.storage.kernel_args else 'Y')]
       - not iscsi or storage_node_facts.values() | map(attribute='iscsid') | unique == ['enabled']

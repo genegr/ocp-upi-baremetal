@@ -3,7 +3,9 @@
 # and per transport (c.storage.transport), named 99-<role>-pure-<transport>:
 #   every transport  /etc/multipath.conf + udev rules (vendor settings), multipathd enabled
 #   nvme-tcp/-rdma   nvme_tcp / nvme_rdma loaded at boot, a unique NVMe host NQN per node (RHCOS ships one for all);
-#                    Portworx Enterprise also needs native NVMe multipath off (c.storage.kernel_args)
+#                    Portworx Enterprise also needs native NVMe multipath off (c.storage.kernel_args). With
+#                    storage.nvme_host the same NVMe/TCP files go next to iSCSI or FC too (c.storage.nvme_host), for
+#                    another consumer that attaches over NVMe/TCP (OpenStack Cinder's PureNVMEDriver)
 #   iscsi            iscsid enabled (RHCOS generates a unique initiator name at first boot); with
 #                    storage.portworx.iscsi.bind_interfaces, one open-iscsi interface record per storage NIC in
 #                    /var/lib/iscsi/ifaces, declared as MachineConfig files (PX-CSI's node plugin exits with "no ifaces
@@ -42,13 +44,13 @@
           ignition:
             version: 3.2.0
           storage:
-            files: "{{ storage_mc_files + (storage_mc_nvme_files if nvme else storage_mc_iscsi_files if iscsi else []) }}"
+            files: "{{ storage_mc_files + (storage_mc_nvme_files if nvme_host else []) + (storage_mc_iscsi_files if iscsi else []) }}"
           systemd:
-            units: "{{ storage_mc_units + (storage_mc_nvme_units if nvme else storage_mc_iscsi_units if iscsi else []) }}"
+            units: "{{ storage_mc_units + (storage_mc_nvme_units if nvme_host else []) + (storage_mc_iscsi_units if iscsi else []) }}"
   loop: "{{ c.storage.mc_roles }}"
   register: storage_mc
   vars:
-    nvme: "{{ c.storage.transport.startswith('nvme') }}"
+    nvme_host: "{{ c.storage.nvme_host }}"        # true with an NVMe transport, or with storage.nvme_host
     iscsi: "{{ c.storage.transport == 'iscsi' }}"
     nvme_module: "{{ 'nvme_rdma' if c.storage.transport == 'nvme-rdma' else 'nvme_tcp' }}"
     storage_mc_files:
